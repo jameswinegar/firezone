@@ -1028,8 +1028,12 @@ defmodule Portal.Authentication do
       |> Safe.unscoped()
       |> Safe.update_all([])
       |> case do
-        {1, [passcode]} -> {:ok, Safe.preload(passcode, :actor)}
-        {0, _} -> {:error, :not_found}
+        {1, [passcode]} ->
+          {:ok,
+           Safe.preload(passcode, actor: from(a in Actor, where: a.account_id == ^account_id))}
+
+        {0, _} ->
+          {:error, :not_found}
       end
     end
 
