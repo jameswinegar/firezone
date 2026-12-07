@@ -360,7 +360,7 @@ defmodule PortalWeb.Resources do
   end
 
   defp load_resources(subject, list_opts) do
-    list_opts = Keyword.put(list_opts, :preload, [:site])
+    list_opts = Keyword.put(list_opts, :preload, site: Database.account_sites(subject))
 
     with {:ok, resources, metadata} <- Database.list_resources(subject, list_opts) do
       internet_resource =
@@ -1787,6 +1787,12 @@ defmodule PortalWeb.Resources do
       |> where([resources: r], r.type != :internet)
       |> Safe.scoped(subject)
       |> Safe.aggregate(:count)
+    end
+
+    # Sites are keyed by (account_id, id); preloading through this query looks them up
+    # by primary key rather than by id alone.
+    def account_sites(subject) do
+      from(s in Site, where: s.account_id == ^subject.account.id)
     end
 
     def list_resources(subject, opts \\ []) do

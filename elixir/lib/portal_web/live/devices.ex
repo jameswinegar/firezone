@@ -177,6 +177,8 @@ defmodule PortalWeb.Devices do
   end
 
   defp load_devices(subject, list_opts) do
+    # list_devices/2 resolves both itself; neither is an Ecto preload.
+    # credo:disable-for-next-line Credo.Check.Warning.MissingAccountIdInPreload
     list_opts = Keyword.put(list_opts, :preload, [:actor, :online?])
 
     with {:ok, devices, metadata} <- Database.list_devices(subject, list_opts) do

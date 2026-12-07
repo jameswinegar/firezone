@@ -194,7 +194,7 @@ defmodule PortalWeb.Policies do
   end
 
   defp load_policies(subject, list_opts) do
-    list_opts = Keyword.put(list_opts, :preload, group: [:directory], resource: [])
+    list_opts = Keyword.put(list_opts, :preload, Database.list_preloads(subject))
 
     with {:ok, policies, metadata} <- Database.list_policies(subject, list_opts) do
       {:ok, %{policies: policies, policies_metadata: metadata}}
@@ -1359,6 +1359,18 @@ defmodule PortalWeb.Policies do
       from(p in Policy, as: :policies)
       |> Safe.scoped(subject)
       |> Safe.aggregate(:count)
+    end
+
+    # Groups, directories and resources are keyed by (account_id, id), so the list
+    # preloads them through account-scoped queries to look them up by primary key.
+    def list_preloads(subject) do
+      account_id = subject.account.id
+      directories = from(d in Portal.Directory, where: d.account_id == ^account_id)
+
+      [
+        group: {from(g in Group, where: g.account_id == ^account_id), directory: directories},
+        resource: from(r in Resource, where: r.account_id == ^account_id)
+      ]
     end
 
     def list_policies(subject, opts \\ []) do
