@@ -2347,7 +2347,8 @@ defmodule PortalWeb.OIDCController do
         where: actor.account_id == ^account_id,
         where: actor.type in [:account_admin_user, :account_user],
         where: actor.is_disabled == false,
-        where: fragment("lower(?)", actor.email) in ^emails,
+        # email is citext, so this match ignores case and can use the (account_id, email) index.
+        where: actor.email in ^emails,
         order_by: [desc: not is_nil(identity.id), asc: actor.inserted_at],
         select: actor.email,
         limit: 1
