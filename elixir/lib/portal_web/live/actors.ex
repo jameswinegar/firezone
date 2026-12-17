@@ -1334,8 +1334,9 @@ defmodule PortalWeb.Actors do
       |> select_merge([actors: actors], %{
         email:
           fragment(
-            "COALESCE(?, (SELECT email FROM external_identities WHERE actor_id = ? AND email IS NOT NULL ORDER BY inserted_at DESC LIMIT 1))",
+            "COALESCE(?, (SELECT email FROM external_identities WHERE account_id = ? AND actor_id = ? AND email IS NOT NULL ORDER BY inserted_at DESC LIMIT 1))",
             actors.email,
+            actors.account_id,
             actors.id
           ),
         identity_issuers:
@@ -1467,26 +1468,27 @@ defmodule PortalWeb.Actors do
     def filter_by_directory(queryable, "firezone") do
       # Firezone directory - actors with no directory-linked identities
       # (either no identities, or identities without directory_id)
-      identity_subquery =
-        from(i in ExternalIdentity,
-          where: not is_nil(i.directory_id),
-          select: i.actor_id,
-          distinct: true
-        )
+      directory_identities = where(actor_identities(), [i], not is_nil(i.directory_id))
 
-      {queryable, dynamic([actors: actors], actors.id not in subquery(identity_subquery))}
+      {queryable, dynamic(not exists(directory_identities))}
     end
 
     def filter_by_directory(queryable, directory_id) do
       # Filter for actors that have identities from a specific directory
-      identity_subquery =
-        from(i in ExternalIdentity,
-          where: i.directory_id == ^directory_id,
-          select: i.actor_id,
-          distinct: true
-        )
+      directory_identities = where(actor_identities(), [i], i.directory_id == ^directory_id)
 
-      {queryable, dynamic([actors: actors], actors.id in subquery(identity_subquery))}
+      {queryable, dynamic(exists(directory_identities))}
+    end
+
+    # The actor's own identities, correlated by (account_id, actor_id) so the lookup stays inside
+    # the actor's account.
+    defp actor_identities do
+      from(i in ExternalIdentity,
+        where:
+          i.account_id == parent_as(:actors).account_id and
+            i.actor_id == parent_as(:actors).id,
+        select: 1
+      )
     end
 
     def filter_by_name_or_email(queryable, search_term) do

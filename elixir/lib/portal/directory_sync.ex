@@ -340,12 +340,22 @@ defmodule Portal.DirectorySync do
 
     def delete_actors_without_identities(account_id, directory_id) do
       from(a in Portal.Actor,
+        as: :actors,
         where: a.account_id == ^account_id,
         where: a.created_by_directory_id == ^directory_id,
-        where: fragment("NOT EXISTS (SELECT 1 FROM external_identities WHERE actor_id = ?)", a.id)
+        where: not exists(actor_identities())
       )
       |> Safe.unscoped()
       |> Safe.delete_all()
+    end
+
+    defp actor_identities do
+      from(ei in Portal.ExternalIdentity,
+        where:
+          ei.account_id == parent_as(:actors).account_id and
+            ei.actor_id == parent_as(:actors).id,
+        select: 1
+      )
     end
 
     # A concurrent OIDC sign-in can insert an identity for the same
@@ -712,10 +722,11 @@ defmodule Portal.DirectorySync do
 
     defp delete_actor_without_identities(account_id, directory_id, actor_id) do
       from(a in Portal.Actor,
+        as: :actors,
         where: a.account_id == ^account_id,
         where: a.id == ^actor_id,
         where: a.created_by_directory_id == ^directory_id,
-        where: fragment("NOT EXISTS (SELECT 1 FROM external_identities WHERE actor_id = ?)", a.id)
+        where: not exists(actor_identities())
       )
       |> Safe.unscoped()
       |> Safe.delete_all()
