@@ -1850,7 +1850,8 @@ defmodule PortalWeb.Resources do
       |> where(^Resource.DeviceMembershipCriteria.targets())
       |> Resource.DeviceMembershipCriteria.where_members(
         criteria,
-        Resource.DeviceMembershipCriteria.scope(criteria, subject)
+        Resource.DeviceMembershipCriteria.scope(criteria, subject),
+        subject.account.id
       )
       |> Safe.scoped(subject)
       |> Safe.aggregate(:count)

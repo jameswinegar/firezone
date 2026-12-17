@@ -3202,7 +3202,7 @@ Relays.render(relays, relay_owner(socket)),
 
     def pool_members(account_id, criteria, device_ids) do
       from(d in Device, as: :devices, where: d.account_id == ^account_id and d.id in ^device_ids, select: d.id)
-      |> DeviceMembershipCriteria.where_members(criteria, :all)
+      |> DeviceMembershipCriteria.where_members(criteria, :all, account_id)
       |> Portal.Safe.unscoped()
       |> Portal.Safe.all()
       |> MapSet.new()
@@ -3305,10 +3305,12 @@ Relays.render(relays, relay_owner(socket)),
     """
     def member_slugs(criteria, limit, subject) do
       in_any_pool =
-        Enum.reduce(criteria, dynamic(false), fn criteria, in_any_pool ->
+        criteria
+        |> Enum.map(fn criteria ->
           scope = DeviceMembershipCriteria.scope(criteria, subject)
-          dynamic(^in_any_pool or ^DeviceMembershipCriteria.members(criteria, scope))
+          DeviceMembershipCriteria.members(criteria, scope, subject.account.id)
         end)
+        |> any_pool()
 
       members =
         from(d in Portal.Device, as: :devices, where: ^DeviceMembershipCriteria.targets(), where: ^in_any_pool)
@@ -3334,6 +3336,12 @@ Relays.render(relays, relay_owner(socket)),
         {slugs, length(slugs)}
       end
     end
+
+    # Starts the OR from the first pool rather than from `false`: Postgres decides which
+    # subqueries to turn into joins before it folds constants, so a leading `false OR` would
+    # keep a single pool's subquery from becoming one.
+    defp any_pool([]), do: dynamic(false)
+    defp any_pool(members), do: Enum.reduce(members, fn members, acc -> dynamic(^acc or ^members) end)
 
     @doc """
       Fetches a device a pool may hold by its tunnel IPv4 or IPv6 within the subject's account.
