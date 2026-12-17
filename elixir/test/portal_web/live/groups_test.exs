@@ -76,6 +76,48 @@ defmodule PortalWeb.GroupsTest do
 
       assert html =~ group.name
     end
+
+    test "lists member and enabled policy counts, sorted by member count", %{
+      account: account,
+      actor: actor
+    } do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+
+      large = group_fixture(account: account, name: "Large")
+      small = group_fixture(account: account, name: "Small")
+      empty = group_fixture(account: account, name: "Empty")
+
+      for _ <- 1..3, do: membership_fixture(group: large)
+      membership_fixture(group: small)
+      policy_fixture(group: large)
+      policy_fixture(group: large, is_disabled: true)
+
+      other_account = account_fixture()
+      other_group = group_fixture(account: other_account)
+      membership_fixture(group: other_group)
+
+      ids = MapSet.new([large.id, small.id, empty.id])
+
+      rows = fn order_by ->
+        {:ok, groups, metadata} = PortalWeb.Groups.Database.list_groups(subject, order_by: order_by)
+
+        {Enum.flat_map(groups, fn row ->
+           if row.group.id in ids,
+             do: [{row.group.id, row.member_count, row.policy_count}],
+             else: []
+         end), metadata.count}
+      end
+
+      {desc, count} = rows.([{:member_counts, :desc, :count}])
+      assert desc == [{large.id, 3, 1}, {small.id, 1, 0}, {empty.id, 0, 0}]
+      assert count == Repo.all(Group) |> Enum.count(&(&1.account_id == account.id and &1.name != "Everyone"))
+
+      {asc, _count} = rows.([{:member_counts, :asc, :count}])
+      assert asc == [{empty.id, 0, 0}, {small.id, 1, 0}, {large.id, 3, 1}]
+
+      {default, _count} = rows.([])
+      assert Enum.sort(default) == Enum.sort(desc)
+    end
   end
 
   describe ":new action" do
