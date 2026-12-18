@@ -430,11 +430,13 @@ defmodule PortalAPI.MembershipController do
     defp filter_by_group_id(queryable, group_id) do
       dynamic =
         dynamic(
-          [actors: a],
-          a.id in subquery(
+          [],
+          exists(
             from(m in Membership,
+              where: m.account_id == parent_as(:actors).account_id,
               where: m.group_id == ^group_id,
-              select: m.actor_id
+              where: m.actor_id == parent_as(:actors).id,
+              select: 1
             )
           )
         )
