@@ -297,6 +297,27 @@ defmodule PortalAPI.LogControllerTest do
     end
   end
 
+  test "the flow actor count can use its daily index", %{account: account, actor: actor} do
+    subject = subject_fixture(account: account, actor: actor)
+    actor_id = Ecto.UUID.generate()
+    flow_log_fixture(account: account, initiator_actor_id: actor_id)
+    now = DateTime.utc_now()
+
+    statements =
+      Portal.RepoQueryHelpers.capture_statements(fn ->
+        assert {:ok, [_], %{count: 1}} =
+                 LogController.Database.list_logs(:flow, subject,
+                   filter: [begin: DateTime.add(now, -1, :day), end: now, actor_id: actor_id],
+                   order_by_nulls: :natural
+                 )
+      end)
+
+    {sql, params} =
+      Enum.find(statements, fn {sql, _} -> sql =~ ~s(FROM "flow_logs") and sql =~ "count(" end)
+
+    assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "flow_logs_actor_idx"
+  end
+
   describe "index/2 type=flow" do
     test "lists flow logs most recently started first", %{
       conn: conn,
