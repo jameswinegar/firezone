@@ -12,7 +12,8 @@ defmodule Portal.Workers.OutdatedGateways do
   require Logger
 
   alias __MODULE__.Database
-  alias Portal.{Billing, Device, Mailer}
+  alias Portal.{Device, Mailer}
+  alias Portal.Workers.NotificationRecipients
 
   @impl Oban.Worker
   def perform(_job) do
@@ -24,37 +25,47 @@ defmodule Portal.Workers.OutdatedGateways do
     latest_version = Portal.ComponentReleases.gateway_version()
 
     Database.all_accounts_pending_notification!()
-    |> Enum.reject(&dormant?/1)
-    |> Enum.each(fn account ->
-      incompatible_client_count = Database.count_incompatible_for(account, latest_version)
-
-      all_online_gateways_for_account(account)
-      |> Enum.filter(&Device.gateway_outdated?/1)
-      |> send_notifications(account, incompatible_client_count)
-    end)
+    |> Enum.chunk_every(250)
+    |> Enum.each(&check_batch(&1, latest_version))
   end
 
-  # Dropped before anything is sent so the last sent time stays unset and the
-  # account is notified the first time it comes back.
-  defp dormant?(account) do
-    not Billing.paid_plan?(account) and not Database.account_active?(account.id)
+  defp check_batch(accounts, latest_version) do
+    online =
+      for account <- accounts,
+          ids = Portal.Presence.Devices.online_ids(account.id, :gateway),
+          ids != [],
+          into: %{},
+          do: {account.id, MapSet.new(ids)}
+
+    active =
+      accounts |> Enum.filter(&Map.has_key?(online, &1.id)) |> NotificationRecipients.active_ids()
+
+    gateway_ids = Enum.flat_map(active, fn id -> MapSet.to_list(Map.fetch!(online, id)) end)
+
+    gateways =
+      Database.gateways(MapSet.to_list(active), gateway_ids)
+      |> Enum.filter(fn g ->
+        MapSet.member?(Map.fetch!(online, g.account_id), g.id) and
+          Device.gateway_outdated?(g, latest_version)
+      end)
+      |> Enum.group_by(& &1.account_id)
+
+    ids = Map.keys(gateways)
+    counts = Database.incompatible_counts(ids, latest_version)
+    admins = Database.admins(ids) |> Enum.group_by(& &1.account_id)
+
+    for account <- accounts, outdated = Map.get(gateways, account.id) do
+      send_notifications(
+        outdated,
+        account,
+        Map.get(counts, account.id, 0),
+        Map.get(admins, account.id, [])
+      )
+    end
   end
 
-  defp all_online_gateways_for_account(account) do
-    online_ids = Portal.Presence.Devices.online_ids(account.id, :gateway)
-
-    Database.all_gateways_for_account!(account)
-    |> Enum.filter(&(&1.id in online_ids))
-  end
-
-  defp send_notifications([], _account, _incompatible_client_count) do
-    Logger.debug("No outdated gateways for account")
-  end
-
-  defp send_notifications(gateways, account, incompatible_client_count) do
-    account
-    |> Database.all_admins_for_account!()
-    |> Enum.each(&send_email(account, gateways, incompatible_client_count, &1))
+  defp send_notifications(gateways, account, incompatible_client_count, admins) do
+    Enum.each(admins, &send_email(account, gateways, incompatible_client_count, &1))
 
     account
     |> Ecto.Changeset.change(outdated_gateway_last_sent_at: DateTime.utc_now())
@@ -97,16 +108,12 @@ defmodule Portal.Workers.OutdatedGateways do
       |> Safe.all()
     end
 
-    def account_active?(account_id) do
-      from(sl in Portal.SessionLog, where: sl.account_id == ^account_id)
-      |> Safe.unscoped()
-      |> Safe.exists?()
-    end
+    def admins([]), do: []
 
-    def all_admins_for_account!(account) do
+    def admins(ids) do
       from(a in Portal.Actor, as: :actors)
       |> where([actors: a], a.is_disabled == false)
-      |> where([actors: a], a.account_id == ^account.id)
+      |> where([actors: a], a.account_id in ^ids)
       |> where([actors: a], a.type == :account_admin_user)
       |> where(
         [actors: a],
@@ -125,12 +132,14 @@ defmodule Portal.Workers.OutdatedGateways do
       |> Safe.update()
     end
 
-    def count_incompatible_for(account, gateway_version) do
+    def incompatible_counts([], _version), do: %{}
+
+    def incompatible_counts(ids, gateway_version) do
       %{major: g_major, minor: g_minor} = Version.parse!(gateway_version)
 
       from(d in Device, as: :devices)
       |> where([devices: d], d.type == :client)
-      |> where([devices: d], d.account_id == ^account.id)
+      |> where([devices: d], d.account_id in ^ids)
       |> where([devices: d], d.last_seen_at > ago(1, "week"))
       |> where(
         [devices: d],
@@ -151,14 +160,19 @@ defmodule Portal.Workers.OutdatedGateways do
           )
         )
       )
+      |> group_by([devices: d], d.account_id)
+      |> select([devices: d], {d.account_id, count()})
       |> Safe.unscoped()
-      |> Safe.aggregate(:count)
+      |> Safe.all()
+      |> Map.new()
     end
 
-    def all_gateways_for_account!(account) do
+    def gateways([], _gateway_ids), do: []
+
+    def gateways(ids, gateway_ids) do
       from(g in Device,
         where: g.type == :gateway,
-        where: g.account_id == ^account.id
+        where: g.account_id in ^ids and g.id in ^gateway_ids
       )
       |> Safe.unscoped()
       |> Safe.all()

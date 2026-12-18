@@ -12,7 +12,7 @@ defmodule Portal.Workers.OutdatedGatewaysTest do
 
   alias Portal.Workers.OutdatedGateways
 
-  describe "Database.count_incompatible_for/2" do
+  describe "Database.incompatible_counts/2" do
     test "counts clients with outdated versions seen within the last week" do
       account = account_fixture()
       actor = actor_fixture(account: account)
@@ -26,7 +26,11 @@ defmodule Portal.Workers.OutdatedGatewaysTest do
       )
 
       # Gateway is at 1.3.0, client at 1.0.0 -> incompatible (minor diff >= 2)
-      assert OutdatedGateways.Database.count_incompatible_for(account, "1.3.0") == 1
+      assert Map.get(
+               OutdatedGateways.Database.incompatible_counts([account.id], "1.3.0"),
+               account.id,
+               0
+             ) == 1
     end
 
     test "does not count clients with compatible versions" do
@@ -42,7 +46,11 @@ defmodule Portal.Workers.OutdatedGatewaysTest do
       )
 
       # Gateway is at 1.3.0, client at 1.2.0 -> compatible (minor diff < 2)
-      assert OutdatedGateways.Database.count_incompatible_for(account, "1.3.0") == 0
+      assert Map.get(
+               OutdatedGateways.Database.incompatible_counts([account.id], "1.3.0"),
+               account.id,
+               0
+             ) == 0
     end
 
     test "does not count clients with sessions older than one week" do
@@ -63,7 +71,11 @@ defmodule Portal.Workers.OutdatedGatewaysTest do
       |> Ecto.Changeset.change(last_seen_at: DateTime.utc_now() |> DateTime.add(-8, :day))
       |> Repo.update!()
 
-      assert OutdatedGateways.Database.count_incompatible_for(account, "1.3.0") == 0
+      assert Map.get(
+               OutdatedGateways.Database.incompatible_counts([account.id], "1.3.0"),
+               account.id,
+               0
+             ) == 0
     end
 
     test "does not count clients belonging to disabled actors" do
@@ -83,7 +95,11 @@ defmodule Portal.Workers.OutdatedGatewaysTest do
       |> Ecto.Changeset.change(is_disabled: true)
       |> Repo.update!()
 
-      assert OutdatedGateways.Database.count_incompatible_for(account, "1.3.0") == 0
+      assert Map.get(
+               OutdatedGateways.Database.incompatible_counts([account.id], "1.3.0"),
+               account.id,
+               0
+             ) == 0
     end
 
     test "uses only the latest session per client" do
@@ -113,7 +129,11 @@ defmodule Portal.Workers.OutdatedGatewaysTest do
       )
 
       # Should use latest session (1.2.0) which is compatible
-      assert OutdatedGateways.Database.count_incompatible_for(account, "1.3.0") == 0
+      assert Map.get(
+               OutdatedGateways.Database.incompatible_counts([account.id], "1.3.0"),
+               account.id,
+               0
+             ) == 0
     end
 
     test "does not count clients from other accounts" do
@@ -129,11 +149,58 @@ defmodule Portal.Workers.OutdatedGatewaysTest do
         version: "1.0.0"
       )
 
-      assert OutdatedGateways.Database.count_incompatible_for(account, "1.3.0") == 0
+      assert Map.get(
+               OutdatedGateways.Database.incompatible_counts([account.id], "1.3.0"),
+               account.id,
+               0
+             ) == 0
     end
   end
 
   describe "perform/1" do
+    test "loads online gateways for several accounts once and sends only to their admins" do
+      accounts =
+        for _ <- 1..3 do
+          account = account_fixture()
+          admin = admin_actor_fixture(account: account)
+          session_log_fixture(account: account)
+
+          gateway =
+            gateway_fixture(
+              account: account,
+              site: site_fixture(account: account),
+              last_seen_version: "0.9.0"
+            )
+
+          assert :ok = Portal.Presence.Devices.connect(gateway, gateway.token_id)
+          {account, admin}
+        end
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          assert :ok = OutdatedGateways.perform(%Oban.Job{})
+        end)
+
+      assert Enum.count(queries, &(&1 =~ ~s(FROM "devices"))) == 2
+
+      for {account, admin} <- accounts do
+        [email] = collect_queued_emails(account.id)
+        assert [{_, address}] = email.to
+        assert address == admin.email
+      end
+    end
+
+    test "accounts without online gateways do not load devices or compatibility counts" do
+      for _ <- 1..5, do: account_fixture()
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          assert :ok = OutdatedGateways.perform(%Oban.Job{})
+        end)
+
+      refute Enum.any?(queries, &(&1 =~ ~s(FROM "devices")))
+    end
+
     test "enqueues outdated gateway notifications instead of delivering inline" do
       account = account_fixture()
 
