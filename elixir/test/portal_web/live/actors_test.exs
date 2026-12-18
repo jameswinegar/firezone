@@ -175,7 +175,12 @@ defmodule PortalWeb.ActorsTest do
           sql =~ ~s(FROM "actors") and sql =~ "ORDER BY" and sql =~ "LIMIT"
         end)
 
-      assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "actors_people_page_idx"
+      # Check whether the index can supply the requested order. For a single
+      # person, sorting a primary-key lookup can cost less on a reused database.
+      Portal.Repo.query!("SET LOCAL enable_sort = off")
+      plan = Portal.RepoQueryHelpers.indexed_plan(sql, params)
+      assert plan =~ "actors_people_page_idx"
+      refute plan =~ "Sort"
     end
 
     test "filters actors by the directory of their identities", %{account: account, actor: actor} do
