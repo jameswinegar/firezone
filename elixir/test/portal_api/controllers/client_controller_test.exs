@@ -22,6 +22,20 @@ defmodule PortalAPI.ClientControllerTest do
   end
 
   describe "index/2" do
+    test "can read the client page in cursor order from the index", %{subject: subject} do
+      statements =
+        Portal.RepoQueryHelpers.capture_statements(fn ->
+          assert {:ok, [_], _} = PortalAPI.ClientController.Database.list_clients(subject)
+        end)
+
+      {sql, params} =
+        Enum.find(statements, fn {sql, _} ->
+          sql =~ ~s(FROM "devices") and sql =~ "ORDER BY" and sql =~ "LIMIT"
+        end)
+
+      assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "devices_client_page_idx"
+    end
+
     test "returns error when not authorized", %{conn: conn, client: client} do
       conn = get(conn, ~p"/clients/#{client}")
 
