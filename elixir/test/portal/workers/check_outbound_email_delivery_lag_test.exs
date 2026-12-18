@@ -14,6 +14,24 @@ defmodule Portal.Workers.CheckOutboundEmailDeliveryLagTest do
     %{account: account_fixture()}
   end
 
+  test "the time window can use the delivery BRIN index" do
+    now = DateTime.utc_now()
+
+    statements =
+      Portal.RepoQueryHelpers.capture_statements(fn ->
+        CheckOutboundEmailDeliveryLag.Database.lagging_messages(
+          DateTime.add(now, -600),
+          DateTime.add(now, -3600)
+        )
+      end)
+
+    {sql, params} =
+      Enum.find(statements, fn {sql, _} -> sql =~ ~s(FROM "outbound_email_deliveries") end)
+
+    assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~
+             "outbound_email_deliveries_inserted_at_brin"
+  end
+
   describe "perform/1" do
     test "logs an error when three messages have been pending for over ten minutes", %{
       account: account
