@@ -1154,15 +1154,16 @@ defmodule PortalAPI.Client.Protocol do
     end
   end
 
-  defp fetch_connectable_device_pool(cache, resource_id) do
-    rid_bytes = Ecto.UUID.dump!(resource_id)
+  defp connectable_pools(cache, resource_ids) do
+    by_id =
+      for %Cache.Cacheable.Resource{type: :device_pool} = pool <- cache.connectable_resources,
+          into: %{},
+          do: {pool.id, pool}
 
-    case Enum.find(cache.connectable_resources, &(&1.id == rid_bytes)) do
-      %Cache.Cacheable.Resource{type: :device_pool} = pool -> {:ok, pool}
-      _ -> {:error, :not_found}
-    end
-  rescue
-    ArgumentError -> {:error, :not_found}
+    for resource_id <- resource_ids,
+        {:ok, id} <- [Ecto.UUID.dump(resource_id)],
+        pool = Map.get(by_id, id),
+        do: {resource_id, pool.device_membership_criteria}
   end
 
   # Only a pool that names its members reaches the v2 protocol, and the cache holds those
@@ -1538,14 +1539,17 @@ defmodule PortalAPI.Client.Protocol do
   # Walks the pools connlib named, in its order, and grants the first the client may use
   # that holds the target.
   defp pick_device_pool(resource_ids, target, socket) do
-    Enum.find_value(resource_ids, {:error, :forbidden}, fn resource_id ->
-      with {:ok, pool} <- fetch_connectable_device_pool(socket.assigns.cache, resource_id),
-           true <-
-             Portal.Resource.DeviceMembershipCriteria.member?(
-               pool.device_membership_criteria,
-               target,
-               socket.assigns.subject
-             ),
+    pools = connectable_pools(socket.assigns.cache, resource_ids)
+
+    member? =
+      Portal.Resource.DeviceMembershipCriteria.checker(
+        Enum.map(pools, &elem(&1, 1)),
+        target,
+        socket.assigns.subject
+      )
+
+    Enum.find_value(pools, {:error, :forbidden}, fn {resource_id, criteria} ->
+      with true <- member?.(criteria),
            {:ok, _resource, _membership_id, _policy_id, _expires_at} = authorized <-
              Cache.Client.authorize_resource(
                socket.assigns.cache,

@@ -214,6 +214,39 @@ defmodule Portal.Resource.DeviceMembershipCriteriaTest do
       %{account: account, actor: actor, subject: subject}
     end
 
+    test "one lookup checks all actors, selected groups and Everyone", %{
+      account: account,
+      actor: actor,
+      subject: subject
+    } do
+      device = client_fixture(account: account, actor: actor)
+      other = actor_fixture(account: account)
+
+      add_device_actor(device, other)
+      included = group_fixture(account: account)
+      membership_fixture(account: account, actor: other, group: included)
+      everyone = group_fixture(account: account, name: "Everyone", type: :managed)
+      groups = [included, everyone, group_fixture(account: account), group_fixture()]
+
+      criteria =
+        [
+          DeviceMembershipCriteria.own_devices(),
+          DeviceMembershipCriteria.all_devices(),
+          DeviceMembershipCriteria.devices([device.id])
+        ] ++ Enum.map(groups, &DeviceMembershipCriteria.actor_group(&1.id))
+
+      expected = Enum.map(criteria, &DeviceMembershipCriteria.member?(&1, device, subject))
+      assert expected == [true, true, true, true, true, false, false]
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          check = DeviceMembershipCriteria.checker(criteria, device, subject)
+          assert Enum.map(criteria, check) == expected
+        end)
+
+      assert length(queries) == 1
+    end
+
     test "admits the subject's own devices", %{account: account, actor: actor, subject: subject} do
       device = client_fixture(account: account, actor: actor)
 

@@ -156,6 +156,45 @@ defmodule Portal.Resource.DeviceMembershipCriteria do
   end
 
   @doc """
+  Builds a membership check for one resolution. Presence snapshots already
+  contain membership data. A stored device can belong to several actors.
+  """
+  def checker([_criterion], device, subject), do: &member?(&1, device, subject)
+
+  def checker(criteria, %Portal.Device{} = device, subject) do
+    group_ids = for c <- criteria, {:ok, id} <- [group_id(c)], do: id
+    check_owner? = Enum.any?(criteria, &per_actor?/1)
+
+    if group_ids == [] and not check_owner? do
+      &member?(&1, device, subject)
+    else
+      rows = Database.device_memberships(device.id, subject.account.id, Enum.uniq(group_ids))
+      own? = Enum.any?(rows, fn {actor_id, _, _} -> actor_id == subject.actor.id end)
+
+      groups =
+        Enum.flat_map(rows, fn {_, group, everyone} -> [group, everyone] end) |> MapSet.new()
+
+      &matches?(&1, device, subject, own?, groups)
+    end
+  end
+
+  def checker(_criteria, snapshot, subject), do: &member?(&1, snapshot, subject)
+
+  defp matches?(criterion, device, subject, own?, groups) do
+    case kind(criterion) do
+      :own_devices ->
+        own?
+
+      :actor_group ->
+        {:ok, id} = group_id(criterion)
+        MapSet.member?(groups, id)
+
+      _ ->
+        member?(criterion, device, subject)
+    end
+  end
+
+  @doc """
   Limits a query over the devices table, bound as `:devices`, to the members.
 
   The query must already be limited to one account; `scope` is the one `scope/2`
@@ -337,6 +376,26 @@ defmodule Portal.Resource.DeviceMembershipCriteria do
 
     alias Portal.Resource.DeviceMembershipCriteria
     alias Portal.Safe
+
+    # Start at the target's actors and restrict both joins to the requested
+    # groups. Everyone is implicit even when there are no membership rows.
+    def device_memberships(device_id, account_id, group_ids) do
+      from(da in Portal.DeviceActor,
+        join: a in Portal.Actor,
+        on: a.account_id == da.account_id and a.id == da.actor_id,
+        left_join: m in Portal.Membership,
+        on:
+          m.account_id == da.account_id and m.actor_id == da.actor_id and m.group_id in ^group_ids,
+        left_join: g in Portal.Group,
+        on:
+          g.account_id == da.account_id and g.id in ^group_ids and g.type == :managed and
+            g.name == "Everyone" and a.type in [:account_user, :account_admin_user],
+        where: da.account_id == ^account_id and da.device_id == ^device_id,
+        select: {da.actor_id, m.group_id, g.id}
+      )
+      |> Safe.unscoped()
+      |> Safe.all()
+    end
 
     def member?(criteria, %Portal.Device{} = device, subject) do
       from(d in Portal.Device, as: :devices)
