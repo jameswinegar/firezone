@@ -1605,27 +1605,31 @@ defmodule PortalWeb.Settings.Account do
             pos_integer()
           ) :: {[Actor.t()], non_neg_integer()}
     def list_actors_with_last_seen(subject, types, active_only?, filter, page, page_size) do
-      stats =
+      activity =
         from(da in Portal.DeviceActor,
           where: da.account_id == parent_as(:actors).account_id,
-          where: da.actor_id == parent_as(:actors).id,
+          where: da.actor_id == parent_as(:actors).id
+        )
+        |> where_active(active_only?)
+
+      stats =
+        from(da in activity,
           group_by: da.account_id,
           select: %{account_id: da.account_id, last_seen_at: max(da.last_seen_at)}
         )
-        |> where_active(active_only?)
 
       query =
         from(a in Actor, as: :actors)
         |> where([actors: a], a.is_disabled == false and a.type in ^types)
+        |> where_actor_matches(filter)
+
+      actors =
+        query
         |> join(:left_lateral, [actors: a], s in subquery(stats),
           on: s.account_id == a.account_id,
           as: :stats
         )
         |> where_has_devices(active_only?)
-        |> where_actor_matches(filter)
-
-      actors =
-        query
         |> order_by([actors: a, stats: s],
           desc_nulls_last: s.last_seen_at,
           asc: a.name,
@@ -1637,7 +1641,10 @@ defmodule PortalWeb.Settings.Account do
         |> Safe.scoped(subject)
         |> Safe.all()
 
-      {actors, query |> Safe.scoped(subject) |> Safe.aggregate(:count)}
+      # Only active seats need a device match. The total never needs the timestamp.
+      count_query = if active_only?, do: where(query, exists(activity)), else: query
+
+      {actors, count_query |> Safe.scoped(subject) |> Safe.aggregate(:count)}
     end
 
     @spec list_latest_client_device_by_actor(

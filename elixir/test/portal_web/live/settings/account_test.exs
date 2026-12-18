@@ -34,6 +34,36 @@ defmodule PortalWeb.Settings.AccountTest do
   end
 
   describe "usage" do
+    test "counts matching actors once and requires recent activity only for seats", %{
+      account: account,
+      actor: actor
+    } do
+      subject = subject_fixture(account: account, actor: actor)
+      active = actor_fixture(account: account, name: "Team Active")
+      client_fixture(account: account, actor: active)
+      client_fixture(account: account, actor: active)
+      stale = actor_fixture(account: account, name: "Team Stale")
+      device = client_fixture(account: account, actor: stale)
+      record_last_seen(device, DateTime.add(DateTime.utc_now(), -40, :day))
+      actor_fixture(account: account, name: "Team Unseen")
+      actor_fixture(account: account, name: "Other")
+
+      list = fn active_only? ->
+        PortalWeb.Settings.Account.Database.list_actors_with_last_seen(
+          subject,
+          [:account_user],
+          active_only?,
+          "Team",
+          1,
+          1
+        )
+      end
+
+      assert {[_], 3} = list.(false)
+      assert {[row], 1} = list.(true)
+      assert row.id == active.id
+    end
+
     test "counts usage only after the socket connects", %{
       conn: conn,
       account: account,
