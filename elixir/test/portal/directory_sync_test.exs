@@ -144,6 +144,25 @@ defmodule Portal.DirectorySyncTest do
     end
   end
 
+  test "counts only new and advanced identity markers in a mixed batch", %{
+    account: account,
+    directory: directory
+  } do
+    first = %{idp_id: "first", email: "first@example.com", name: "First"}
+    second = %{idp_id: "second", email: "second@example.com", name: "Second"}
+    third = %{idp_id: "third", email: "third@example.com", name: "Third"}
+    assert {:ok, %{upserted_identities: 1}} = upsert(account, directory, [first], -60)
+    assert {:ok, %{upserted_identities: 1}} = upsert(account, directory, [second], 60)
+
+    assert {:ok, %{upserted_identities: 2}} =
+             upsert(account, directory, [first, second, third], 0)
+
+    assert {:ok, %{upserted_identities: 0}} =
+             upsert(account, directory, [first, second, third], -30)
+
+    assert Repo.aggregate(Portal.ExternalIdentitySyncState, :count) == 3
+  end
+
   describe "upsert_identities/6" do
     test "updates the name and email of an actor the directory created when its identity changes",
          %{account: account, directory: directory} do

@@ -1183,13 +1183,9 @@ defmodule Portal.Google.Sync do
         SELECT peg.id, peg.account_id
         FROM pre_existing_groups peg
         WHERE peg.idp_id NOT IN (SELECT idp_id FROM upserted_groups)
-      )
-      INSERT INTO group_sync_states (account_id, group_id, synced_at)
-      SELECT account_id, id, $#{last_synced_at} FROM all_group_ids
-      ON CONFLICT (account_id, group_id) DO UPDATE SET
-        synced_at = EXCLUDED.synced_at
-      WHERE group_sync_states.synced_at < EXCLUDED.synced_at
-      RETURNING 1
+      ),
+      #{Portal.DirectorySync.Database.sync_state_ctes(:group, last_synced_at)}
+      SELECT 1 FROM advanced UNION ALL SELECT 1 FROM inserted
       """
     end
 
@@ -1294,13 +1290,9 @@ defmodule Portal.Google.Sync do
         SELECT id, account_id FROM new_memberships
         UNION
         SELECT id, account_id FROM existing_memberships
-      )
-      INSERT INTO membership_sync_states (account_id, membership_id, synced_at)
-      SELECT account_id, id, $#{last_synced_at} FROM all_membership_ids
-      ON CONFLICT (account_id, membership_id) DO UPDATE SET
-        synced_at = EXCLUDED.synced_at
-      WHERE membership_sync_states.synced_at < EXCLUDED.synced_at
-      RETURNING 1
+      ),
+      #{Portal.DirectorySync.Database.sync_state_ctes(:membership, last_synced_at)}
+      SELECT 1 FROM advanced UNION ALL SELECT 1 FROM inserted
       """
     end
 

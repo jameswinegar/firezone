@@ -213,6 +213,37 @@ defmodule Portal.DirectorySync do
     import Ecto.Query
     alias Portal.Safe
 
+    # Each input CTE has distinct (account_id, id) pairs. Update existing
+    # markers directly, avoiding the extra tuple lock on every upsert. Keep
+    # ON CONFLICT for keys that were not advanced, including concurrent inserts.
+    # The caller counts one result per actual insert or timestamp advance.
+    def sync_state_ctes(kind, stamp)
+        when kind in [:group, :membership, :external_identity] and is_integer(stamp) do
+      ids = if kind == :external_identity, do: "all_identity_ids", else: "all_#{kind}_ids"
+
+      """
+      advanced AS (
+        UPDATE #{kind}_sync_states s
+        SET synced_at = $#{stamp}
+        FROM #{ids} i
+        WHERE s.account_id = i.account_id AND s.#{kind}_id = i.id
+          AND s.synced_at < $#{stamp}
+        RETURNING s.account_id, s.#{kind}_id AS id
+      ),
+      inserted AS (
+        INSERT INTO #{kind}_sync_states (account_id, #{kind}_id, synced_at)
+        SELECT i.account_id, i.id, $#{stamp}
+        FROM #{ids} i
+        WHERE NOT EXISTS (
+          SELECT 1 FROM advanced a WHERE a.account_id = i.account_id AND a.id = i.id
+        )
+        ON CONFLICT (account_id, #{kind}_id) DO UPDATE SET synced_at = EXCLUDED.synced_at
+        WHERE #{kind}_sync_states.synced_at < EXCLUDED.synced_at
+        RETURNING 1
+      )
+      """
+    end
+
     def executing_jobs(workers, directory_id, except_job_id) do
       executing(workers, directory_id)
       |> where([j], j.id != ^except_job_id)
@@ -657,18 +688,11 @@ defmodule Portal.DirectorySync do
         WHERE pei.idp_id NOT IN (SELECT idp_id FROM upserted_identities)
           AND pei.idp_id IN (SELECT idp_id FROM all_actor_mappings)
       ),
-      synced_identities AS (
-        INSERT INTO external_identity_sync_states (external_identity_id, account_id, synced_at)
-        SELECT id, account_id, $#{synced_at} FROM all_identity_ids
-        ON CONFLICT (account_id, external_identity_id) DO UPDATE SET
-          synced_at = EXCLUDED.synced_at
-        WHERE external_identity_sync_states.synced_at < EXCLUDED.synced_at
-        RETURNING 1
-      )
+      #{sync_state_ctes(:external_identity, synced_at)}
       -- The kept admins come back so the caller can say why they survived
       -- their user's suspension, without a second query.
       SELECT
-        (SELECT count(*) FROM synced_identities)::integer,
+        ((SELECT count(*) FROM advanced) + (SELECT count(*) FROM inserted))::integer,
         ARRAY(SELECT id FROM kept_admins)
       """
     end
