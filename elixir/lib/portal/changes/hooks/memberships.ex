@@ -34,7 +34,11 @@ defmodule Portal.Changes.Hooks.Memberships do
     # itself was deleted, its device_actors rows are already gone, so the
     # check is on what remains rather than on who left.
     def delete_policy_authorizations_through_group_pools(%Portal.Membership{} = membership) do
-      criteria = DeviceMembershipCriteria.actor_group(membership.group_id)
+      %{group_id: group_id, account_id: account_id} = membership
+      criteria = DeviceMembershipCriteria.actor_group(group_id)
+      explicit = DeviceMembershipCriteria.group_device_ids(account_id, group_id)
+      everyone = DeviceMembershipCriteria.everyone_group(account_id, group_id)
+      implicit = DeviceMembershipCriteria.everyone_device_ids(account_id)
 
       from(f in Portal.PolicyAuthorization, as: :policy_authorizations)
       |> where([policy_authorizations: f], f.account_id == ^membership.account_id)
@@ -42,16 +46,17 @@ defmodule Portal.Changes.Hooks.Memberships do
         on: r.account_id == f.account_id and r.id == f.resource_id,
         as: :resource
       )
-      |> join(:inner, [policy_authorizations: f], d in Portal.Device,
-        on: d.account_id == f.account_id and d.id == f.receiving_device_id,
-        as: :devices
-      )
       |> where(
         [resource: r],
         r.type == :device_pool and r.device_membership_criteria == ^criteria
       )
+      # The composite FK already identifies the device. Check the grant
+      # directly and gate the broad implicit membership set once per group.
+      |> where([policy_authorizations: f], not is_nil(f.receiving_device_id))
+      |> where([policy_authorizations: f], f.receiving_device_id not in subquery(explicit))
       |> where(
-        ^dynamic(not (^DeviceMembershipCriteria.members(criteria, :all, membership.account_id)))
+        [policy_authorizations: f],
+        not (exists(everyone) and f.receiving_device_id in subquery(implicit))
       )
       |> Safe.unscoped()
       |> Safe.delete_all()
