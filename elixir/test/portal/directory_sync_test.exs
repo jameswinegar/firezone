@@ -144,6 +144,38 @@ defmodule Portal.DirectorySyncTest do
     end
   end
 
+  test "dense advances and sparse upserts preserve the same timestamp guard" do
+    Repo.query!("""
+    CREATE TEMP TABLE membership_sync_states
+      (LIKE public.membership_sync_states INCLUDING ALL) ON COMMIT DROP
+    """)
+
+    Repo.query!("""
+    INSERT INTO membership_sync_states (account_id, membership_id, synced_at)
+    SELECT md5('tenant')::uuid, md5(i::text)::uuid, '2026-01-01'
+    FROM generate_series(1, 100) i
+    """)
+
+    Repo.query!("ANALYZE membership_sync_states")
+
+    sync = fn size, stamp ->
+      sql = """
+      WITH all_membership_ids AS (
+        SELECT md5('tenant')::uuid AS account_id, md5(i::text)::uuid AS id
+        FROM generate_series(1, $2::integer) i
+      ),
+      #{DirectorySync.sync_state_ctes(:membership, 1)}
+      SELECT (SELECT count(*) FROM advanced), (SELECT count(*) FROM inserted)
+      """
+
+      Repo.query!(sql, [stamp, size]).rows
+    end
+
+    assert sync.(1, ~U[2026-01-03 00:00:00Z]) == [[0, 1]]
+    assert sync.(101, ~U[2026-01-02 00:00:00Z]) == [[99, 1]]
+    assert sync.(101, ~U[2026-01-02 00:00:00Z]) == [[0, 0]]
+  end
+
   test "counts only new and advanced identity markers in a mixed batch", %{
     account: account,
     directory: directory

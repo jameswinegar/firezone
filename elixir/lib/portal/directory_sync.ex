@@ -219,17 +219,32 @@ defmodule Portal.DirectorySync do
     # Each input CTE has distinct (account_id, id) pairs. Update existing
     # markers directly, avoiding the extra tuple lock on every upsert. Keep
     # ON CONFLICT for keys that were not advanced, including concurrent inserts.
-    # The caller counts one result per actual insert or timestamp advance.
+    # On sparse batches the UPDATE can scan the whole marker table before
+    # the upsert. Only try it for a substantial fraction of the table and
+    # when a bounded sample finds an advance. Estimates and sample order
+    # affect cost only. Every unadvanced key still takes the guarded upsert.
     def sync_state_ctes(kind, stamp)
         when kind in [:group, :membership, :external_identity] and is_integer(stamp) do
       ids = if kind == :external_identity, do: "all_identity_ids", else: "all_#{kind}_ids"
 
       """
+      advance_batch AS (
+        SELECT
+          (SELECT reltuples FROM pg_class WHERE oid = '#{kind}_sync_states'::regclass)
+            BETWEEN 0 AND 8 * (SELECT count(*) FROM #{ids})
+          AND EXISTS (
+            SELECT 1 FROM (SELECT account_id, id FROM #{ids} LIMIT 8) sample
+            JOIN #{kind}_sync_states m
+              ON m.account_id = sample.account_id AND m.#{kind}_id = sample.id
+            WHERE m.synced_at < $#{stamp}
+          ) AS enabled
+      ),
       advanced AS (
         UPDATE #{kind}_sync_states s
         SET synced_at = $#{stamp}
         FROM #{ids} i
-        WHERE s.account_id = i.account_id AND s.#{kind}_id = i.id
+        WHERE (SELECT enabled FROM advance_batch)
+          AND s.account_id = i.account_id AND s.#{kind}_id = i.id
           AND s.synced_at < $#{stamp}
         RETURNING s.account_id, s.#{kind}_id AS id
       ),
