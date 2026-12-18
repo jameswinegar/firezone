@@ -193,6 +193,27 @@ defmodule PortalAPI.LogControllerTest do
     end
   end
 
+  test "the session actor count can use its daily index", %{account: account, actor: actor} do
+    subject = subject_fixture(account: account, actor: actor)
+    actor_id = Ecto.UUID.generate()
+    session_log_fixture(account: account, actor_id: actor_id)
+    now = DateTime.utc_now()
+
+    statements =
+      Portal.RepoQueryHelpers.capture_statements(fn ->
+        assert {:ok, [_], %{count: 1}} =
+                 LogController.Database.list_logs(:session, subject,
+                   filter: [begin: DateTime.add(now, -1, :day), end: now, actor_id: actor_id],
+                   order_by_nulls: :natural
+                 )
+      end)
+
+    {sql, params} =
+      Enum.find(statements, fn {sql, _} -> sql =~ ~s(FROM "session_logs") and sql =~ "count(" end)
+
+    assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "session_logs_actor_idx"
+  end
+
   describe "index/2 type=session" do
     test "lists session logs most recent first", %{conn: conn, account: account, actor: actor} do
       now = DateTime.utc_now()
