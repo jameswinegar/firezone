@@ -564,11 +564,8 @@ defmodule PortalAPI.Sockets.LatestSession do
         |> Safe.insert_all(Portal.DeviceActor, entries,
           on_conflict:
             from(da in Portal.DeviceActor,
-              update: [
-                set: [
-                  last_seen_at: fragment("GREATEST(?, EXCLUDED.last_seen_at)", da.last_seen_at)
-                ]
-              ]
+              where: da.last_seen_at < fragment("EXCLUDED.last_seen_at"),
+              update: [set: [last_seen_at: fragment("EXCLUDED.last_seen_at")]]
             ),
           conflict_target: [:account_id, :device_id, :actor_id]
         )

@@ -96,6 +96,35 @@ defmodule PortalAPI.Sockets.LatestSessionTest do
       assert first_seen_at == last_seen_at
     end
 
+    test "equal and stale observations leave the device actor tuple in place", %{client: client} do
+      now = DateTime.utc_now()
+
+      row = %{
+        account_id: client.account_id,
+        actor_id: client.actor_id,
+        device_id: client.id,
+        last_seen_at: now
+      }
+
+      ids = MapSet.new([client.id])
+      assert :ok = LatestSession.Database.upsert_device_actors([row], ids)
+
+      tuple = fn ->
+        Repo.query!("SELECT ctid::text FROM device_actors WHERE device_id = $1", [
+          Ecto.UUID.dump!(client.id)
+        ]).rows
+      end
+
+      [[tid]] = tuple.()
+
+      for seen <- [now, DateTime.add(now, -60)] do
+        assert :ok =
+                 LatestSession.Database.upsert_device_actors([%{row | last_seen_at: seen}], ids)
+
+        assert [[^tid]] = tuple.()
+      end
+    end
+
     test "moves last_seen_at forward and keeps first_seen_at", %{client: client, token: token} do
       earlier = DateTime.add(DateTime.utc_now(), -1, :hour)
       LatestSession.upsert_all([{attested_entry(client, token), %{timestamp: earlier}}])
