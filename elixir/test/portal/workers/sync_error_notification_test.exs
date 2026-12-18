@@ -25,6 +25,32 @@ defmodule Portal.Workers.SyncErrorNotificationTest do
   end
 
   describe "perform/1" do
+    test "checks session activity once for a batch of inactive accounts" do
+      for _ <- 1..4 do
+        a = account_fixture()
+        admin_actor_fixture(account: a)
+
+        entra_directory_fixture(
+          account: a,
+          is_disabled: true,
+          disabled_reason: "Sync error",
+          errored_at: DateTime.utc_now(),
+          error_email_count: 0
+        )
+      end
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          assert :ok =
+                   SyncErrorNotification.perform(%Oban.Job{
+                     args: %{"provider" => "entra", "frequency" => "daily"}
+                   })
+        end)
+
+      assert Enum.count(queries, &(&1 =~ ~s(FROM "session_logs"))) == 1
+      refute Enum.any?(queries, &(&1 =~ ~s(FROM "actors")))
+    end
+
     test "increments error_email_count for an Entra mail field validation error" do
       account = account_fixture(features: %{idp_sync: true})
       session_log_fixture(account: account)

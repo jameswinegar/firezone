@@ -21,6 +21,32 @@ defmodule Portal.Workers.LogSinkErrorNotificationTest do
   end
 
   describe "perform/1" do
+    test "several failing sinks share recipient and statistics reads while preserving recipients" do
+      accounts =
+        for _ <- 1..2 do
+          a = account_fixture(features: %{log_sinks: true})
+          session_log_fixture(account: a)
+          admin = admin_actor_fixture(account: a)
+          for i <- 1..2, do: errored_splunk_log_sink_fixture(account: a, name: "Sink #{i}")
+          {a, admin}
+        end
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          assert :ok = LogSinkErrorNotification.perform(%Oban.Job{})
+        end)
+
+      for table <- ["actors", "session_logs", "log_sink_cursors"] do
+        assert Enum.count(queries, &(&1 =~ ~s(FROM "#{table}"))) == 1
+      end
+
+      for {a, admin} <- accounts do
+        emails = collect_queued_emails(a.id)
+        assert length(emails) == 2
+        for email <- emails, do: assert(email.bcc == [{"", admin.email}])
+      end
+    end
+
     test "sends a detailed email to admins and increments error_email_count" do
       account = account_fixture(features: %{log_sinks: true})
       session_log_fixture(account: account)

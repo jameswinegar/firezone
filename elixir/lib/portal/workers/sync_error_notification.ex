@@ -15,7 +15,7 @@ defmodule Portal.Workers.SyncErrorNotification do
     max_attempts: 3,
     unique: [period: :infinity, states: :incomplete]
 
-  alias Portal.Billing
+  alias Portal.Workers.NotificationRecipients
   alias Portal.Defender
   alias Portal.Entra
   alias Portal.Google
@@ -48,7 +48,7 @@ defmodule Portal.Workers.SyncErrorNotification do
   defp check_entra_directories(%{"frequency" => frequency}) do
     Entra.Directory
     |> Database.errored_disabled_directories(frequency)
-    |> Enum.each(&send_notification(:entra, &1, frequency))
+    |> notify_batches(:entra, frequency)
 
     :ok
   end
@@ -56,7 +56,7 @@ defmodule Portal.Workers.SyncErrorNotification do
   defp check_google_directories(%{"frequency" => frequency}) do
     Google.Directory
     |> Database.errored_disabled_directories(frequency)
-    |> Enum.each(&send_notification(:google, &1, frequency))
+    |> notify_batches(:google, frequency)
 
     :ok
   end
@@ -64,7 +64,7 @@ defmodule Portal.Workers.SyncErrorNotification do
   defp check_okta_directories(%{"frequency" => frequency}) do
     Okta.Directory
     |> Database.errored_disabled_directories(frequency)
-    |> Enum.each(&send_notification(:okta, &1, frequency))
+    |> notify_batches(:okta, frequency)
 
     :ok
   end
@@ -77,7 +77,7 @@ defmodule Portal.Workers.SyncErrorNotification do
     Intune.PostureProvider
     |> Database.errored_disabled_providers(frequency)
     |> Enum.filter(&Portal.Account.device_posture_enabled?(&1.account))
-    |> Enum.each(&send_notification(:intune, &1, frequency))
+    |> notify_batches(:intune, frequency)
 
     :ok
   end
@@ -86,7 +86,7 @@ defmodule Portal.Workers.SyncErrorNotification do
     Iru.PostureProvider
     |> Database.errored_disabled_providers(frequency)
     |> Enum.filter(&Portal.Account.device_posture_enabled?(&1.account))
-    |> Enum.each(&send_notification(:iru, &1, frequency))
+    |> notify_batches(:iru, frequency)
 
     :ok
   end
@@ -95,7 +95,7 @@ defmodule Portal.Workers.SyncErrorNotification do
     Defender.PostureProvider
     |> Database.errored_disabled_providers(frequency)
     |> Enum.filter(&Portal.Account.device_posture_enabled?(&1.account))
-    |> Enum.each(&send_notification(:defender, &1, frequency))
+    |> notify_batches(:defender, frequency)
 
     :ok
   end
@@ -104,7 +104,7 @@ defmodule Portal.Workers.SyncErrorNotification do
     Santa.PostureProvider
     |> Database.errored_disabled_providers(frequency)
     |> Enum.filter(&Portal.Account.device_posture_enabled?(&1.account))
-    |> Enum.each(&send_notification(:santa, &1, frequency))
+    |> notify_batches(:santa, frequency)
 
     :ok
   end
@@ -113,7 +113,7 @@ defmodule Portal.Workers.SyncErrorNotification do
     SentinelOne.PostureProvider
     |> Database.errored_disabled_providers(frequency)
     |> Enum.filter(&Portal.Account.device_posture_enabled?(&1.account))
-    |> Enum.each(&send_notification(:sentinelone, &1, frequency))
+    |> notify_batches(:sentinelone, frequency)
 
     :ok
   end
@@ -122,12 +122,24 @@ defmodule Portal.Workers.SyncErrorNotification do
     Sophos.PostureProvider
     |> Database.errored_disabled_providers(frequency)
     |> Enum.filter(&Portal.Account.device_posture_enabled?(&1.account))
-    |> Enum.each(&send_notification(:sophos, &1, frequency))
+    |> notify_batches(:sophos, frequency)
 
     :ok
   end
 
-  defp send_notification(provider, directory, frequency) do
+  defp notify_batches(records, provider, frequency) do
+    records
+    |> Enum.chunk_every(250)
+    |> Enum.each(fn batch ->
+      recipients = NotificationRecipients.for_errors(batch)
+
+      Enum.each(batch, fn record ->
+        send_notification(provider, record, frequency, Map.fetch!(recipients, record.account_id))
+      end)
+    end)
+  end
+
+  defp send_notification(provider, directory, frequency, admins) do
     Logger.info("Sending sync error notification",
       provider: provider,
       directory_id: directory.id,
@@ -135,9 +147,6 @@ defmodule Portal.Workers.SyncErrorNotification do
       frequency: frequency,
       error_email_count: directory.error_email_count
     )
-
-    # Get account admin actors and send notifications
-    admins = Database.get_account_admin_actors(directory.account_id)
 
     cond do
       admins == [] ->
@@ -147,7 +156,7 @@ defmodule Portal.Workers.SyncErrorNotification do
         )
 
       # Leave the count alone so a returning account still gets the full series.
-      dormant?(directory.account) ->
+      admins == :dormant ->
         Logger.info("Skipping sync error notification for dormant account",
           account_id: directory.account_id,
           directory_id: directory.id
@@ -157,10 +166,6 @@ defmodule Portal.Workers.SyncErrorNotification do
         increment_error_email_count(directory)
         send_email_notification(provider, admins, directory, frequency)
     end
-  end
-
-  defp dormant?(account) do
-    not Billing.paid_plan?(account) and not Database.account_active?(account.id)
   end
 
   defp send_email_notification(provider, admins, directory, frequency) do
@@ -281,22 +286,6 @@ defmodule Portal.Workers.SyncErrorNotification do
       changeset
       |> Safe.unscoped()
       |> Safe.update()
-    end
-
-    def get_account_admin_actors(account_id) do
-      from(a in Portal.Actor,
-        where: a.account_id == ^account_id,
-        where: a.type == :account_admin_user,
-        where: a.is_disabled == false
-      )
-      |> Safe.unscoped()
-      |> Safe.all()
-    end
-
-    def account_active?(account_id) do
-      from(sl in Portal.SessionLog, where: sl.account_id == ^account_id)
-      |> Safe.unscoped()
-      |> Safe.exists?()
     end
   end
 end

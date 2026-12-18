@@ -21,7 +21,7 @@ defmodule Portal.Workers.LogSinkErrorNotification do
     max_attempts: 3,
     unique: [period: :infinity, states: :incomplete]
 
-  alias Portal.Billing
+  alias Portal.Workers.NotificationRecipients
   alias Portal.Mailer
   alias __MODULE__.Database
   require Logger
@@ -41,12 +41,11 @@ defmodule Portal.Workers.LogSinkErrorNotification do
   def perform(%Oban.Job{}) do
     now = DateTime.utc_now()
 
-    Enum.each(@sink_schemas, fn schema ->
-      schema
-      |> Database.errored_disabled_sinks()
-      |> Enum.filter(&due_for_email?(&1, now))
-      |> Enum.each(&send_notification/1)
-    end)
+    @sink_schemas
+    |> Stream.flat_map(&Database.errored_disabled_sinks/1)
+    |> Stream.filter(&due_for_email?(&1, now))
+    |> Stream.chunk_every(250)
+    |> Enum.each(&notify_batch/1)
 
     :ok
   end
@@ -65,14 +64,29 @@ defmodule Portal.Workers.LogSinkErrorNotification do
     DateTime.before?(sink.last_error_email_at, cutoff)
   end
 
-  defp send_notification(sink) do
+  defp notify_batch(sinks) do
+    recipients = NotificationRecipients.for_errors(sinks)
+
+    eligible =
+      Enum.filter(sinks, fn s -> match?([_ | _], Map.fetch!(recipients, s.account_id)) end)
+
+    stats = Database.delivery_stats(eligible)
+
+    Enum.each(sinks, fn sink ->
+      send_notification(
+        sink,
+        Map.fetch!(recipients, sink.account_id),
+        Map.get(stats, {sink.account_id, sink.id}, %{delivered: 0, last_delivered_at: nil})
+      )
+    end)
+  end
+
+  defp send_notification(sink, admins, stats) do
     Logger.info("Sending log sink error notification",
       log_sink_id: sink.id,
       account_id: sink.account_id,
       error_email_count: sink.error_email_count
     )
-
-    admins = Database.get_account_admin_actors(sink.account_id)
 
     cond do
       admins == [] ->
@@ -82,7 +96,7 @@ defmodule Portal.Workers.LogSinkErrorNotification do
         )
 
       # Leave the count alone so a returning account still gets the full series.
-      dormant?(sink.account) ->
+      admins == :dormant ->
         Logger.info("Skipping log sink error notification for dormant account",
           account_id: sink.account_id,
           log_sink_id: sink.id
@@ -90,17 +104,12 @@ defmodule Portal.Workers.LogSinkErrorNotification do
 
       true ->
         record_error_email(sink)
-        send_email_notification(admins, sink)
+        send_email_notification(admins, sink, stats)
     end
   end
 
-  defp dormant?(account) do
-    not Billing.paid_plan?(account) and not Database.account_active?(account.id)
-  end
-
-  defp send_email_notification(admins, sink) do
+  defp send_email_notification(admins, sink, stats) do
     recipient_emails = Enum.map(admins, & &1.email)
-    stats = Database.delivery_stats(sink)
 
     Logger.info("Sending log sink error email",
       recipient_count: length(recipient_emails),
@@ -176,33 +185,25 @@ defmodule Portal.Workers.LogSinkErrorNotification do
       |> Safe.update()
     end
 
-    def get_account_admin_actors(account_id) do
-      from(a in Portal.Actor,
-        where: a.account_id == ^account_id,
-        where: a.type == :account_admin_user,
-        where: a.is_disabled == false
+    def delivery_stats([]), do: %{}
+
+    def delivery_stats(sinks) do
+      accounts = Enum.map(sinks, & &1.account_id)
+      ids = Enum.map(sinks, & &1.id)
+
+      from(c in Portal.LogSinkCursor,
+        where: c.account_id in ^accounts and c.log_sink_id in ^ids,
+        group_by: [c.account_id, c.log_sink_id],
+        select:
+          {{c.account_id, c.log_sink_id},
+           %{
+             delivered: coalesce(type(sum(c.synced_count), :integer), 0),
+             last_delivered_at: max(c.last_synced_at)
+           }}
       )
       |> Safe.unscoped()
       |> Safe.all()
-    end
-
-    def account_active?(account_id) do
-      from(sl in Portal.SessionLog, where: sl.account_id == ^account_id)
-      |> Safe.unscoped()
-      |> Safe.exists?()
-    end
-
-    def delivery_stats(sink) do
-      from(c in Portal.LogSinkCursor,
-        where: c.account_id == ^sink.account_id,
-        where: c.log_sink_id == ^sink.id,
-        select: %{
-          delivered: coalesce(type(sum(c.synced_count), :integer), 0),
-          last_delivered_at: max(c.last_synced_at)
-        }
-      )
-      |> Safe.unscoped()
-      |> Safe.one()
+      |> Map.new()
     end
   end
 end
