@@ -35,12 +35,15 @@ defmodule PortalWeb.Logs.FlowLogs do
         uri,
         %{assigns: %{live_action: :show}} = socket
       ) do
+    # Read the hint before the async table reload can replace the visible rows.
+    flow_start = visible_flow_start(socket.assigns, log_id)
+
     socket =
       socket
       |> LogComponents.assign_tz(params, @filter_key)
       |> LiveTable.handle_live_tables_params(params, uri)
 
-    case Database.fetch_report(log_id, socket.assigns.subject) do
+    case Database.fetch_report(log_id, socket.assigns.subject, flow_start) do
       {:ok, report} ->
         {:noreply,
          assign(socket,
@@ -92,6 +95,16 @@ defmodule PortalWeb.Logs.FlowLogs do
   end
 
   def handle_event("handle_keydown", _params, socket), do: {:noreply, socket}
+
+  defp visible_flow_start(assigns, log_id) do
+    selected = assigns.selected_report
+    matches = if selected, do: [selected.log | selected.matching_logs], else: []
+
+    Enum.find_value(matches, fn log -> log.log_id == log_id && log.flow_start end) ||
+      Enum.find_value(assigns.flow_logs, fn row ->
+        row.log.log_id == log_id && row.log.flow_start
+      end)
+  end
 
   defp load_logs(subject, list_opts) do
     list_opts =
@@ -1039,9 +1052,9 @@ defmodule PortalWeb.Logs.FlowLogs do
       )
     end
 
-    def fetch_report(log_id, subject) do
+    def fetch_report(log_id, subject, flow_start \\ nil) do
       with {:ok, log_id} <- LogId.parse(log_id),
-           %FlowLog{} = log <- fetch_log(log_id, subject),
+           %FlowLog{} = log <- fetch_log(log_id, subject, flow_start),
            matching_logs when is_list(matching_logs) <- matching_logs(log, subject) do
         [report] = enrich([log], subject)
         {:ok, Map.put(report, :matching_logs, matching_logs)}
@@ -1091,10 +1104,22 @@ defmodule PortalWeb.Logs.FlowLogs do
       ]
     end
 
-    defp fetch_log(log_id, subject) do
-      from(fl in FlowLog, as: :flow_logs, where: fl.log_id == ^log_id)
-      |> Safe.scoped(subject)
-      |> Safe.one()
+    defp fetch_log(log_id, subject, flow_start) do
+      query = from(fl in FlowLog, as: :flow_logs, where: fl.log_id == ^log_id)
+
+      # The timestamp only prunes partitions. Recheck account visibility on
+      # every request and keep direct links and stale table rows working.
+      if flow_start do
+        case query
+             |> where([fl], fl.flow_start == ^flow_start)
+             |> Safe.scoped(subject)
+             |> Safe.one() do
+          nil -> fetch_log(log_id, subject, nil)
+          result -> result
+        end
+      else
+        query |> Safe.scoped(subject) |> Safe.one()
+      end
     end
 
     # Both devices normalize the inner tuple to initiator -> responder. Exact
