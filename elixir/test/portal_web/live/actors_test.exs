@@ -2018,6 +2018,22 @@ defmodule PortalWeb.ActorsTest do
   end
 
   describe "count badge" do
+    test "shows the overall total when opened with a filter", %{
+      conn: conn,
+      account: account,
+      actor: actor
+    } do
+      disabled_actor_fixture(account: account)
+
+      {:ok, lv, _html} =
+        conn
+        |> authorize_conn(actor)
+        |> live(~p"/#{account}/actors?actors_filter[status]=disabled")
+
+      assert has_element?(lv, "span.rounded-l", "2")
+      assert [_] = lv |> render() |> Floki.parse_document!() |> Floki.find("#actors-rows tr")
+    end
+
     test "shows total actor count after async load", %{conn: conn, account: account, actor: actor} do
       {:ok, lv, html} =
         conn

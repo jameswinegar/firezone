@@ -941,6 +941,23 @@ defmodule PortalWeb.DevicesTest do
   end
 
   describe "count badge" do
+    test "shows the overall total when opened with a filter", %{
+      conn: conn,
+      account: account,
+      actor: actor
+    } do
+      client_fixture(account: account, actor: actor, name: "Laptop")
+      client_fixture(account: account, actor: actor, name: "Tablet")
+
+      {:ok, lv, _html} =
+        conn
+        |> authorize_conn(actor)
+        |> live(~p"/#{account}/devices?devices_filter[search]=Laptop")
+
+      assert has_element?(lv, "span.rounded-l", "2")
+      assert [_] = lv |> render() |> Floki.parse_document!() |> Floki.find("#devices-rows tr")
+    end
+
     test "shows total client count after async load", %{
       conn: conn,
       account: account,

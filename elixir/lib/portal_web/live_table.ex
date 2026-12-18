@@ -4,6 +4,7 @@ defmodule PortalWeb.LiveTable do
   on top of `Portal.Repo.list/3` and allows to render a table with sorting, filtering and pagination.
   """
   use Phoenix.LiveView
+  alias Phoenix.LiveView.AsyncResult
   alias Phoenix.LiveView.JS
   alias PortalWeb.Components.Table
   alias PortalWeb.Components.Core
@@ -1097,6 +1098,10 @@ defmodule PortalWeb.LiveTable do
       must be initialised in `mount/3`. `{:error, :query_timeout}` renders the
       "too many results" state.
 
+  An async table can set `:initial_total` to `{assign, metadata_key, count_fn}`.
+  The first completed load uses the unfiltered page count when available.
+  A filtered first load calls `count_fn.(subject)` for the overall total.
+
   A `{:range, :datetime}` filter renders a time range dropdown (last hour up to
   last 30 days, or custom). It defaults to the last 24 hours, so the query is
   always bounded. The From and To pickers only show for "Custom".
@@ -1118,6 +1123,8 @@ defmodule PortalWeb.LiveTable do
     |> attach_async_hook(loader)
     |> assign(
       live_table_ids: [id] ++ (socket.assigns[:live_table_ids] || []),
+      initial_total_by_table_id:
+        put_table_state(socket, id, :initial_total_by_table_id, opts[:initial_total]),
       loader_by_table_id: put_table_state(socket, id, :loader_by_table_id, loader),
       custom_timeranges_by_table_id:
         put_table_state(socket, id, :custom_timeranges_by_table_id, %{}),
@@ -1414,13 +1421,30 @@ defmodule PortalWeb.LiveTable do
   defp start_load(socket, id, loader, list_opts) do
     subject = socket.assigns.subject
 
+    initial_total =
+      case socket.assigns.initial_total_by_table_id[id] do
+        {key, _, _} = total -> unless socket.assigns[key].ok?, do: total
+        nil -> nil
+      end
+
     socket
     |> cancel_async({__MODULE__, id})
     |> assign(
       loading_by_table_id: put_table_state(socket, id, :loading_by_table_id, true),
       query_error_by_table_id: put_table_state(socket, id, :query_error_by_table_id, nil)
     )
-    |> start_async({__MODULE__, id}, fn -> loader.(subject, list_opts) end)
+    |> start_async({__MODULE__, id}, fn ->
+      with {:ok, assigns} <- loader.(subject, list_opts) do
+        {:ok, put_initial_total(assigns, initial_total, subject, list_opts)}
+      end
+    end)
+  end
+
+  defp put_initial_total(assigns, nil, _subject, _opts), do: assigns
+
+  defp put_initial_total(assigns, {key, metadata, count}, subject, opts) do
+    total = if opts[:filter] in [nil, []], do: assigns[metadata].count, else: count.(subject)
+    Map.put(assigns, key, AsyncResult.ok(total))
   end
 
   defp attach_async_hook(socket, nil), do: socket

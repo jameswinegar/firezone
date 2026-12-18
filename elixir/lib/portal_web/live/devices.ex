@@ -42,9 +42,7 @@ defmodule PortalWeb.Devices do
       |> assign(unified_devices?: unified_devices?)
       |> assign(device_site: nil, sites: [], gateway_panel: base_gateway_panel())
       |> assign(stale: false)
-      |> assign_async(:devices_count, fn ->
-        {:ok, %{devices_count: Database.count_devices(subject)}}
-      end)
+      |> assign(:devices_count, AsyncResult.loading())
       |> assign(
         device_pools: [],
         policy_authorizations: [],
@@ -70,6 +68,7 @@ defmodule PortalWeb.Devices do
           {:devices, :last_seen_user_agent}
         ],
         hide_filters: if(unified_devices?, do: [], else: [:site_id, :has_users]),
+        initial_total: {:devices_count, :devices_metadata, &Database.count_devices/1},
         loader: &load_devices/2
       )
       |> Reauthentication.require_recent_sign_in(

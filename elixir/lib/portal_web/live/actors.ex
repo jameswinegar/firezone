@@ -24,8 +24,6 @@ defmodule PortalWeb.Actors do
   @selected_actor_events ~w[open_actor_edit_form cancel_actor_edit_form save delete_token delete_session delete_identity send_welcome_email]
 
   def mount(_params, _session, socket) do
-    subject = socket.assigns.subject
-
     if connected?(socket) do
       :ok = PubSub.Changes.subscribe(socket.assigns.account.id, :actors)
       :ok = Presence.Devices.Account.subscribe(socket.assigns.account.id)
@@ -34,9 +32,7 @@ defmodule PortalWeb.Actors do
     socket =
       socket
       |> assign(page_title: "People")
-      |> assign_async(:actors_count, fn ->
-        {:ok, %{actors_count: Database.count_actors(subject)}}
-      end)
+      |> assign(:actors_count, AsyncResult.loading())
       |> assign(
         selected_actor: nil,
         portal_sessions_subscribed_actor_id: nil
@@ -50,6 +46,7 @@ defmodule PortalWeb.Actors do
           {:actors, :email},
           {:actors, :updated_at}
         ],
+        initial_total: {:actors_count, :actors_metadata, &Database.count_actors/1},
         loader: &load_actors/2
       )
       |> Reauthentication.require_recent_sign_in(events: &grants_access?/3)
