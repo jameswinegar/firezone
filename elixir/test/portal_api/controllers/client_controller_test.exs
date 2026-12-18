@@ -55,7 +55,12 @@ defmodule PortalAPI.ClientControllerTest do
           sql =~ ~s(FROM "devices") and sql =~ "ORDER BY" and sql =~ "LIMIT"
         end)
 
-      assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "devices_client_page_idx"
+      # A reused database can make sorting one client cheaper than scanning the
+      # page index. Check that the index can supply the complete cursor order.
+      Portal.Repo.query!("SET LOCAL enable_sort = off")
+      plan = Portal.RepoQueryHelpers.indexed_plan(sql, params)
+      assert plan =~ "devices_client_page_idx"
+      refute plan =~ "Sort"
     end
 
     test "returns error when not authorized", %{conn: conn, client: client} do
