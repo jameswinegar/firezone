@@ -143,6 +143,22 @@ defmodule PortalWeb.ActorsTest do
       assert has_element?(lv, "#actor-#{disabled.id}", "Dana Disabled")
     end
 
+    test "the default People page can read IDs in index order", %{account: account, actor: actor} do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+
+      statements =
+        Portal.RepoQueryHelpers.capture_statements(fn ->
+          assert {:ok, [_], _} = PortalWeb.Actors.Database.list_actors(subject)
+        end)
+
+      {sql, params} =
+        Enum.find(statements, fn {sql, _} ->
+          sql =~ ~s(FROM "actors") and sql =~ "ORDER BY" and sql =~ "LIMIT"
+        end)
+
+      assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "actors_people_page_idx"
+    end
+
     test "filters actors by the directory of their identities", %{account: account, actor: actor} do
       subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
 
