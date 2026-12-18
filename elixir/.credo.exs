@@ -50,7 +50,8 @@
         ".credo/check/warning/missing_changeset_function.ex",
         ".credo/check/warning/unsafe_template_html.ex",
         ".credo/check/warning/missing_handle_info_catch_all.ex",
-        ".credo/check/warning/missing_account_id_in_join.ex"
+        ".credo/check/warning/missing_account_id_in_join.ex",
+        ".credo/check/warning/missing_account_id_in_preload.ex"
       ],
       #
       # If you want to enforce a style guide and need a more traditional linting
@@ -174,7 +175,20 @@
           {Credo.Check.Warning.CrossModuleDatabaseCall, []},
           {Credo.Check.Warning.UnsafeTemplateHTML, []},
           {Credo.Check.Warning.MissingHandleInfoCatchAll, []},
-          {Credo.Check.Warning.MissingAccountIdInJoin, []}
+          {Credo.Check.Warning.MissingAccountIdInJoin, []},
+          # oauth_clients is not tenant-owned and online? is resolved from presence. The
+          # others hold a handful of rows per account, so an unscoped preload stays cheap.
+          {Credo.Check.Warning.MissingAccountIdInPreload,
+           [
+             allowed_associations: [
+               :account,
+               :oauth_client,
+               :online?,
+               :oauth_grant,
+               :posture_provider,
+               :certificates
+             ]
+           ]}
         ],
         disabled: [
           {Credo.Check.Readability.AliasOrder, []},
