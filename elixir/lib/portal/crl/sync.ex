@@ -420,28 +420,50 @@ defmodule Portal.Crl.Sync do
         end)
 
       Safe.transact(fn ->
-        # Read before the replace so the rows this fetch adds can be told from
-        # the ones already cached. Everything is rewritten either way, so the
-        # difference is not recoverable afterwards.
-        already_revoked =
+        # Serialize the diff with other refreshes of this exact distribution point.
+        endpoint
+        |> endpoint_query()
+        |> lock("FOR UPDATE")
+        |> Safe.unscoped()
+        |> Safe.one!()
+
+        previous =
           endpoint
           |> partition_query()
-          |> select([r], r.serial)
+          |> select([r], {r.serial, {r.revoked_at, r.reason}})
           |> Safe.unscoped()
           |> Safe.all()
-          |> MapSet.new()
+          |> Map.new()
 
+        already_revoked = MapSet.new(Map.keys(previous))
         revoked = MapSet.new(rows, & &1.serial)
         newly_revoked = MapSet.difference(revoked, already_revoked)
 
-        endpoint
-        |> partition_query()
-        |> Safe.unscoped()
-        |> Safe.delete_all()
-
-        rows
+        already_revoked
+        |> MapSet.difference(revoked)
         |> Enum.chunk_every(@insert_chunk_size)
-        |> Enum.each(&(Safe.unscoped() |> Safe.insert_all(Portal.CrlRevocation, &1)))
+        |> Enum.each(fn serials ->
+          endpoint
+          |> partition_query()
+          |> where([r], r.serial in ^serials)
+          |> Safe.unscoped()
+          |> Safe.delete_all()
+        end)
+
+        # Keep the original insertion time for unchanged entries. A reissue
+        # can change the reason or the revocation time for an existing serial.
+        rows
+        |> Enum.reject(fn row ->
+          Map.get(previous, row.serial) == {row.revoked_at, row.reason}
+        end)
+        |> Enum.chunk_every(@insert_chunk_size)
+        |> Enum.each(fn chunk ->
+          Safe.unscoped()
+          |> Safe.insert_all(Portal.CrlRevocation, chunk,
+            conflict_target: [:account_id, :issuer, :serial, :distribution_point],
+            on_conflict: {:replace, [:revoked_at, :reason, :inserted_at]}
+          )
+        end)
 
         endpoint
         |> endpoint_query()

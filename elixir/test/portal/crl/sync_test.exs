@@ -41,6 +41,35 @@ defmodule Portal.Crl.SyncTest do
       assert is_nil(Repo.one!(Portal.RevocationEndpoint).crl_error)
     end
 
+    test "a refresh preserves unchanged serials and applies additions, edits and removals", %{
+      account: account,
+      pki: pki
+    } do
+      endpoint = revocation_endpoint_fixture(account: account, issuer_der: pki.ca_der)
+      time = DateTime.utc_now() |> DateTime.truncate(:second)
+      entry = fn serial -> %{serial: serial, revoked_at: time, reason: nil} end
+
+      crl = %{
+        number: 1,
+        this_update: time,
+        next_update: DateTime.add(time, 3600),
+        revocations: Enum.map(["A", "B", "C"], entry)
+      }
+
+      assert {:ok, {3, _, _}} = Sync.Database.replace_revocations(endpoint, crl, :none)
+      original = Repo.get_by!(Portal.CrlRevocation, serial: "A")
+      edited = %{entry.("B") | reason: "keyCompromise", revoked_at: DateTime.add(time, -10)}
+      next = %{crl | number: 2, revocations: [entry.("A"), edited, entry.("D")]}
+      assert {:ok, {3, added, current}} = Sync.Database.replace_revocations(endpoint, next, :none)
+      assert added == MapSet.new(["D"])
+      assert current == MapSet.new(["A", "B", "D"])
+      assert Repo.get_by!(Portal.CrlRevocation, serial: "A") == original
+      assert Repo.get_by!(Portal.CrlRevocation, serial: "B").reason == edited.reason
+      assert Repo.get_by!(Portal.CrlRevocation, serial: "B").revoked_at == edited.revoked_at
+      refute Repo.get_by(Portal.CrlRevocation, serial: "C")
+      assert Repo.one!(Portal.RevocationEndpoint).crl_number == 2
+    end
+
     test "caches a list too long for a single insert", %{account: account, pki: pki} do
       leaf = leaf(pki, :rsa)
       endpoint = revocation_endpoint_fixture(account: account, issuer_der: pki.ca_der)
