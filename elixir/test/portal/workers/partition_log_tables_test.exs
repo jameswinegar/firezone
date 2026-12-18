@@ -19,6 +19,36 @@ defmodule Portal.Workers.PartitionLogTablesTest do
     end)
   end
 
+  test "new flow leaves follow the parent before and after a rollback" do
+    with_partition_schema("flow_logs", fn _schema ->
+      name = "flow_logs_" <> Calendar.strftime(Date.add(Date.utc_today(), 14), "%Y%m%d")
+
+      for {mode, code} <- [{"DEFAULT", "d"}, {"FULL", "f"}] do
+        Repo.query!("ALTER TABLE ONLY flow_logs REPLICA IDENTITY #{mode}")
+        Repo.query!("DROP TABLE #{name}")
+        assert %{created: 1} = Database.maintain("flow_logs")
+
+        assert [[^code]] =
+                 Repo.query!(
+                   "SELECT relreplident::text FROM pg_class WHERE oid = $1::text::regclass",
+                   [name]
+                 ).rows
+      end
+    end)
+  end
+
+  test "tables using key identity have no built-in old-row consumers" do
+    tables = ~w(group_sync_states external_identity_sync_states membership_sync_states
+                oauth_tokens log_sink_cursors outbound_email_deliveries device_actors flow_logs)
+
+    for consumer <- [Portal.ChangeLogs.Consumer, Portal.Changes.Consumer] do
+      subscribed =
+        Application.fetch_env!(:portal, consumer) |> Keyword.fetch!(:table_subscriptions)
+
+      assert MapSet.disjoint?(MapSet.new(tables), MapSet.new(subscribed))
+    end
+  end
+
   test "maintenance is idempotent after seeding" do
     with_partition_schema("session_logs", fn _schema ->
       assert Database.maintain("session_logs") == %{created: 0, dropped: 0}

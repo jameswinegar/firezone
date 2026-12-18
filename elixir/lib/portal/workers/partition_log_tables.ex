@@ -150,6 +150,16 @@ defmodule Portal.Workers.PartitionLogTables do
       )
       """)
 
+      # The creation trigger sets FULL on standalone tables. Mirror the
+      # selected flow identity before attaching, including on a retry.
+      if parent == "flow_logs" do
+        case query!("SELECT relreplident::text FROM pg_class WHERE oid = 'flow_logs'::regclass").rows do
+          [["d"]] -> query!("ALTER TABLE ONLY #{name} REPLICA IDENTITY DEFAULT")
+          [["f"]] -> query!("ALTER TABLE ONLY #{name} REPLICA IDENTITY FULL")
+          _ -> :ok
+        end
+      end
+
       query!("COMMENT ON TABLE #{name} IS '#{@owner}'")
 
       query!("""
