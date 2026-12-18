@@ -807,6 +807,50 @@ defmodule PortalWeb.DevicesTest do
   end
 
   describe ":show action authorizations tab" do
+    test "pages both device roles in stable order without duplicates", %{
+      account: account,
+      actor: actor
+    } do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+      client = client_fixture(account: account, actor: actor)
+      other = client_fixture(account: account, actor: actor)
+      auth = policy_authorization_fixture(account: account, actor: actor, client: client)
+
+      rows =
+        for n <- 1..26 do
+          {sender, receiver} =
+            cond do
+              n == 1 -> {client, client}
+              rem(n, 2) == 0 -> {other, client}
+              true -> {client, other}
+            end
+
+          auth
+          |> Map.take(Portal.PolicyAuthorization.__schema__(:fields))
+          |> Map.merge(%{
+            id: Ecto.UUID.generate(),
+            initiating_device_id: sender.id,
+            receiving_device_id: receiver.id
+          })
+        end
+
+      Repo.insert_all(Portal.PolicyAuthorization, rows)
+      expected = Enum.sort(Enum.map([auth | rows], & &1.id), :desc)
+
+      assert {first, true} =
+               PortalWeb.Devices.Database.list_policy_authorizations_for_device(client, subject)
+
+      assert {last, false} =
+               PortalWeb.Devices.Database.list_policy_authorizations_for_device(
+                 client,
+                 subject,
+                 2
+               )
+
+      assert length(first) == 25
+      assert Enum.map(first ++ last, & &1.authorization.id) == expected
+    end
+
     test "tab bar shows Overview and Authorizations tabs", %{
       conn: conn,
       account: account,
