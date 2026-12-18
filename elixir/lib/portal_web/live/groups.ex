@@ -1881,8 +1881,7 @@ defmodule PortalWeb.Groups do
     end
 
     def create(changeset, subject) do
-      # Keep cast_assoc validation, but insert the new members in one scoped
-      # statement in the same transaction as the group.
+      # Keep cast_assoc validation and all membership batches in the group transaction.
       memberships = Ecto.Changeset.get_assoc(changeset, :memberships, :struct)
       group = Ecto.Changeset.delete_change(changeset, :memberships)
 
@@ -1897,20 +1896,26 @@ defmodule PortalWeb.Groups do
     defp insert_memberships(_group, [], _subject), do: :ok
 
     defp insert_memberships(group, memberships, subject) do
-      entries =
-        Enum.map(memberships, fn membership ->
-          %{
-            id: Ecto.UUID.generate(),
-            account_id: group.account_id,
-            group_id: group.id,
-            actor_id: membership.actor_id
-          }
-        end)
+      # Four binds per member. Bound each statement below Postgrex's 65,535
+      # parameter limit and stop on the first error so the group rolls back.
+      memberships
+      |> Stream.chunk_every(8_000)
+      |> Enum.reduce_while(:ok, fn batch, :ok ->
+        entries =
+          Enum.map(batch, fn membership ->
+            %{
+              id: Ecto.UUID.generate(),
+              account_id: group.account_id,
+              group_id: group.id,
+              actor_id: membership.actor_id
+            }
+          end)
 
-      case Safe.scoped(subject) |> Safe.insert_all(Portal.Membership, entries) do
-        {count, nil} when is_integer(count) -> :ok
-        {:error, reason} -> {:error, reason}
-      end
+        case Safe.scoped(subject) |> Safe.insert_all(Portal.Membership, entries) do
+          {count, nil} when count == length(batch) -> {:cont, :ok}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
     end
 
     def update(changeset, subject) do

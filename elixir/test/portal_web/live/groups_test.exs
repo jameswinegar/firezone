@@ -85,6 +85,46 @@ defmodule PortalWeb.GroupsTest do
   end
 
   describe ":new action" do
+    test "membership batches stay below the bind limit and retain subject messages", %{
+      account: account,
+      actor: actor
+    } do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+      now = DateTime.utc_now()
+
+      rows =
+        for i <- 1..16_384 do
+          %{
+            id: Ecto.UUID.generate(),
+            account_id: account.id,
+            name: "Member #{i}",
+            type: :account_user,
+            email: "member#{i}@example.com",
+            allow_email_otp_sign_in: false,
+            inserted_at: now,
+            updated_at: now
+          }
+        end
+
+      for batch <- Enum.chunk_every(rows, 4_000), do: Repo.insert_all(Portal.Actor, batch)
+      memberships = Enum.map(rows, &%Membership{actor_id: &1.id, account_id: account.id})
+
+      changeset =
+        Ecto.Changeset.change(%Group{account_id: account.id},
+          name: "Batched",
+          memberships: memberships
+        )
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          assert {:ok, _} = PortalWeb.Groups.Database.create(changeset, subject)
+        end)
+
+      assert Enum.count(queries, &String.starts_with?(&1, ~s(INSERT INTO "memberships"))) == 3
+      assert Enum.count(queries, &String.contains?(&1, "pg_logical_emit_message")) == 4
+      assert Repo.aggregate(Membership, :count) == length(rows)
+    end
+
     test "creates the group with all selected members", %{
       account: account,
       actor: actor,
