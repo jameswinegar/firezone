@@ -21,6 +21,29 @@ defmodule PortalAPI.MembershipControllerTest do
   end
 
   describe "index/2" do
+    test "count and page scope memberships to the actor account", %{
+      account: account,
+      actor: actor
+    } do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+      group = group_fixture(account: account)
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          assert {:ok, _, _} =
+                   PortalAPI.MembershipController.Database.list_actors(subject,
+                     filter: [group_id: group.id]
+                   )
+        end)
+
+      membership_queries = Enum.filter(queries, &(&1 =~ ~s(FROM "memberships")))
+      assert length(membership_queries) == 2
+
+      for query <- membership_queries do
+        assert query =~ ~r/\w+\."account_id" = \w+\."account_id"/
+      end
+    end
+
     test "returns error when not authorized", %{conn: conn, account: account} do
       group = group_fixture(account: account)
       conn = get(conn, "/groups/#{group.id}/memberships")
