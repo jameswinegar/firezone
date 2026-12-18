@@ -94,6 +94,27 @@ defmodule PortalAPI.ClientControllerTest do
       assert data["id"] == match.id
     end
 
+    test "a Firezone ID can match both keyed and unkeyed clients", %{
+      subject: subject,
+      account: account,
+      client: client
+    } do
+      keyed =
+        client
+        |> Ecto.Changeset.change(key_hash: :crypto.strong_rand_bytes(32))
+        |> Portal.Repo.update!()
+
+      unkeyed = client_fixture(account: account, firezone_id: keyed.firezone_id)
+      client_fixture(account: account_fixture(), firezone_id: keyed.firezone_id)
+
+      assert {:ok, clients, %{count: 2}} =
+               PortalAPI.ClientController.Database.list_clients(subject,
+                 filter: [firezone_id: keyed.firezone_id]
+               )
+
+      assert Enum.sort(Enum.map(clients, & &1.id)) == Enum.sort([keyed.id, unkeyed.id])
+    end
+
     test "filters by firezone_id", %{conn: conn, actor: actor, account: account} do
       match = client_fixture(account: account, firezone_id: "client_filter_target")
       _other = client_fixture(account: account)

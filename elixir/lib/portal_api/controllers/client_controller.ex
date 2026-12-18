@@ -406,7 +406,15 @@ defmodule PortalAPI.ClientController do
     end
 
     defp filter_by_firezone_id(queryable, firezone_id) do
-      dynamic = dynamic([devices: d], d.firezone_id == ^firezone_id)
+      # Expose both partial indexes to PostgreSQL's BitmapOr. Unkeyed clients
+      # already have a unique Firezone ID index, while keyed clients can share IDs.
+      dynamic =
+        dynamic(
+          [devices: d],
+          d.firezone_id == ^firezone_id and
+            (is_nil(d.key_hash) or not is_nil(d.key_hash))
+        )
+
       {queryable, dynamic}
     end
 
