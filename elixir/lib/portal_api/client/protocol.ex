@@ -3450,12 +3450,36 @@ defmodule PortalAPI.Client.Protocol do
         from(d in Portal.Device,
           as: :devices,
           where: ^DeviceMembershipCriteria.targets(),
-          where: ^in_any_pool
+          where: ^in_any_pool,
+          order_by: [desc_nulls_last: d.last_seen_at, asc: d.slug]
         )
 
+      browse_members(members, criteria, limit, subject)
+    end
+
+    # A single group can be Everyone. Count before LIMIT so a full page doesn't
+    # repeat the group membership join. Other pool shapes can page more cheaply
+    # without buffering all matches for a window count.
+    defp browse_members(
+           members,
+           [%DeviceMembershipCriteria{provider: :actor_group}],
+           limit,
+           subject
+         )
+         when limit > 0 do
+      from(d in members, limit: ^limit, select: {d.slug, over(count())})
+      |> Portal.Safe.scoped(subject)
+      |> Portal.Safe.all()
+      |> case do
+        {:error, :unauthorized} -> {[], 0}
+        [] -> {[], 0}
+        [{_, total} | _] = rows -> {Enum.map(rows, &elem(&1, 0)), total}
+      end
+    end
+
+    defp browse_members(members, _criteria, limit, subject) do
       slugs =
         from(d in members,
-          order_by: [desc_nulls_last: d.last_seen_at, asc: d.slug],
           limit: ^(limit + 1),
           select: d.slug
         )
