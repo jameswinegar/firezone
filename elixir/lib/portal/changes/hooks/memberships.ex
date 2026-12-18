@@ -50,7 +50,9 @@ defmodule Portal.Changes.Hooks.Memberships do
         [resource: r],
         r.type == :device_pool and r.device_membership_criteria == ^criteria
       )
-      |> where(^dynamic(not (^DeviceMembershipCriteria.members(criteria, :all))))
+      |> where(
+        ^dynamic(not (^DeviceMembershipCriteria.members(criteria, :all, membership.account_id)))
+      )
       |> Safe.unscoped()
       |> Safe.delete_all()
     end

@@ -3439,10 +3439,12 @@ defmodule PortalAPI.Client.Protocol do
     """
     def member_slugs(criteria, limit, subject) do
       in_any_pool =
-        Enum.reduce(criteria, dynamic(false), fn criteria, in_any_pool ->
+        criteria
+        |> Enum.map(fn criteria ->
           scope = DeviceMembershipCriteria.scope(criteria, subject)
-          dynamic(^in_any_pool or ^DeviceMembershipCriteria.members(criteria, scope))
+          DeviceMembershipCriteria.members(criteria, scope, subject.account.id)
         end)
+        |> any_pool()
 
       members =
         from(d in Portal.Device,
@@ -3472,6 +3474,14 @@ defmodule PortalAPI.Client.Protocol do
         {slugs, length(slugs)}
       end
     end
+
+    # Starts the OR from the first pool rather than from `false`: Postgres decides which
+    # subqueries to turn into joins before it folds constants, so a leading `false OR` would
+    # keep a single pool's subquery from becoming one.
+    defp any_pool([]), do: dynamic(false)
+
+    defp any_pool(members),
+      do: Enum.reduce(members, fn members, acc -> dynamic(^acc or ^members) end)
 
     @doc """
       Fetches a device a pool may hold by its tunnel IPv4 or IPv6 within the subject's account.

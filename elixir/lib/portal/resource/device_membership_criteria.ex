@@ -197,11 +197,12 @@ defmodule Portal.Resource.DeviceMembershipCriteria do
   @doc """
   Limits a query over the devices table, bound as `:devices`, to the members.
 
-  The query must already be limited to one account; `scope` is the one `scope/2`
+  The query must already be limited to `account_id`; `scope` is the one `scope/2`
   returned for the subject asking.
   """
-  @spec where_members(Ecto.Query.t(), t(), scope()) :: Ecto.Query.t()
-  def where_members(query, criteria, scope), do: where(query, ^members(criteria, scope))
+  @spec where_members(Ecto.Query.t(), t(), scope(), Ecto.UUID.t()) :: Ecto.Query.t()
+  def where_members(query, criteria, scope, account_id),
+    do: where(query, ^members(criteria, scope, account_id))
 
   @doc """
   The devices, bound as `:devices`, that any pool may hold: legacy client records, and devices
@@ -212,32 +213,41 @@ defmodule Portal.Resource.DeviceMembershipCriteria do
     dynamic([devices: d], d.type == :client or is_nil(d.type))
   end
 
-  @doc "The condition `where_members/3` adds, to combine the members of several pools."
-  @spec members(t(), scope()) :: Ecto.Query.dynamic_expr()
-  def members(%__MODULE__{provider: :device, field: :id, op: :in, value: {:literal, ids}}, _scope) do
+  @doc """
+  The condition `where_members/4` adds, to combine the members of several pools.
+
+  Each condition is `id IN (uncorrelated subquery)` over the account's devices. On its own,
+  Postgres turns that into a join that starts from the pool's members; combined with `OR`,
+  it hashes each pool's members once. A correlated `EXISTS` under `OR` is instead checked
+  against every device in the account.
+  """
+  @spec members(t(), scope(), Ecto.UUID.t()) :: Ecto.Query.dynamic_expr()
+  def members(
+        %__MODULE__{provider: :device, field: :id, op: :in, value: {:literal, ids}},
+        _scope,
+        _account_id
+      ) do
     dynamic([devices: d], d.id in ^ids)
   end
 
   def members(
         %__MODULE__{provider: :device, field: :actor_id, value: {:subject, :actor_id}},
-        {:actor, actor_id}
+        {:actor, actor_id},
+        account_id
       ) do
-    dynamic(
-      [devices: d],
-      exists(
-        from(da in Portal.DeviceActor,
-          where:
-            da.account_id == parent_as(:devices).account_id and
-              da.device_id == parent_as(:devices).id and
-              da.actor_id == ^actor_id
-        )
+    actor_devices =
+      from(da in Portal.DeviceActor,
+        where: da.account_id == ^account_id and da.actor_id == ^actor_id,
+        select: da.device_id
       )
-    )
+
+    dynamic([devices: d], d.id in subquery(actor_devices))
   end
 
   def members(
         %__MODULE__{provider: :device, field: :account_id, value: {:subject, :account_id}},
-        :all
+        :all,
+        _account_id
       ) do
     dynamic(true)
   end
@@ -247,36 +257,33 @@ defmodule Portal.Resource.DeviceMembershipCriteria do
   # here, or a pool on that group would look empty.
   def members(
         %__MODULE__{provider: :actor_group, field: :id, op: :eq, value: {:literal, group_id}},
-        :all
+        :all,
+        account_id
       ) do
-    dynamic(
-      [devices: d],
-      exists(
-        from(da in Portal.DeviceActor,
-          join: m in Portal.Membership,
-          on: m.account_id == da.account_id and m.actor_id == da.actor_id,
-          where:
-            da.account_id == parent_as(:devices).account_id and
-              da.device_id == parent_as(:devices).id and
-              m.group_id == ^group_id
-        )
-      ) or
-        exists(
-          from(da in Portal.DeviceActor,
-            join: a in Portal.Actor,
-            on: a.account_id == da.account_id and a.id == da.actor_id,
-            join: g in Portal.Group,
-            on: g.account_id == da.account_id,
-            where:
-              da.account_id == parent_as(:devices).account_id and
-                da.device_id == parent_as(:devices).id and
-                g.id == ^group_id and
-                g.type == :managed and
-                g.name == "Everyone" and
-                a.type in [:account_user, :account_admin_user]
-          )
-        )
-    )
+    member_devices =
+      from(da in Portal.DeviceActor,
+        join: m in Portal.Membership,
+        on: m.account_id == da.account_id and m.actor_id == da.actor_id,
+        where: da.account_id == ^account_id and m.group_id == ^group_id,
+        select: da.device_id
+      )
+
+    everyone_devices =
+      from(da in Portal.DeviceActor,
+        join: a in Portal.Actor,
+        on: a.account_id == da.account_id and a.id == da.actor_id,
+        join: g in Portal.Group,
+        on: g.account_id == da.account_id,
+        where:
+          da.account_id == ^account_id and
+            g.id == ^group_id and
+            g.type == :managed and
+            g.name == "Everyone" and
+            a.type in [:account_user, :account_admin_user],
+        select: da.device_id
+      )
+
+    dynamic([devices: d], d.id in subquery(union_all(member_devices, ^everyone_devices)))
   end
 
   @impl Ecto.Type
@@ -402,7 +409,8 @@ defmodule Portal.Resource.DeviceMembershipCriteria do
       |> where([devices: d], d.account_id == ^subject.account.id and d.id == ^device.id)
       |> DeviceMembershipCriteria.where_members(
         criteria,
-        DeviceMembershipCriteria.scope(criteria, subject)
+        DeviceMembershipCriteria.scope(criteria, subject),
+        subject.account.id
       )
       |> Safe.unscoped()
       |> Safe.exists?()
