@@ -502,7 +502,7 @@ defmodule PortalWeb.Components.Core do
     <img
       :if={@actor.avatar_identity_id}
       src={
-        ~p"/#{@account}/avatars/#{@actor.avatar_identity_id}?#{[v: Portal.Avatars.version(@actor.avatar_etag)]}"
+        ~p"/#{@account.id}/avatars/#{@actor.avatar_identity_id}/#{Portal.Avatars.version(@actor.avatar_etag)}"
       }
       alt=""
       class={["rounded-full object-cover bg-neutral-100", @class]}

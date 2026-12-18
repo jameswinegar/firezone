@@ -52,7 +52,7 @@ defmodule PortalWeb.Components.CoreTest do
         |> Floki.parse_fragment!()
 
       assert Floki.attribute(html, "img", "src") == [
-               "/acme/avatars/#{id}?v=#{Portal.Avatars.version("etag-1")}"
+               "/#{account.id}/avatars/#{id}/#{Portal.Avatars.version("etag-1")}"
              ]
     end
 

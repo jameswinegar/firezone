@@ -1891,7 +1891,7 @@ defmodule PortalWeb.ActorsTest do
       identity =
         directory_identity_fixture(directory: directory, actor: user, avatar_etag: "etag-1")
 
-      src = ~p"/#{account}/avatars/#{identity.id}?#{[v: Portal.Avatars.version("etag-1")]}"
+      src = ~p"/#{account.id}/avatars/#{identity.id}/#{Portal.Avatars.version("etag-1")}"
 
       {:ok, lv, _html} = conn |> authorize_conn(actor) |> live(~p"/#{account}/actors")
 
@@ -1921,7 +1921,7 @@ defmodule PortalWeb.ActorsTest do
 
       assert has_element?(
                lv,
-               "#actor-#{user.id} img[src^='/#{account.slug}/avatars/#{synced.id}?v=']"
+               "#actor-#{user.id} img[src^='/#{account.id}/avatars/#{synced.id}/']"
              )
     end
 
@@ -1971,7 +1971,7 @@ defmodule PortalWeb.ActorsTest do
 
       assert has_element?(
                lv,
-               "#actor-panel .size-24 img[src^='/#{account.slug}/avatars/#{identity.id}?v=']"
+               "#actor-panel .size-24 img[src^='/#{account.id}/avatars/#{identity.id}/']"
              )
     end
 
@@ -2007,7 +2007,7 @@ defmodule PortalWeb.ActorsTest do
 
       assert has_element?(
                lv,
-               "#actor-panel li img[src^='/#{account.slug}/avatars/#{named.id}?v=']"
+               "#actor-panel li img[src^='/#{account.id}/avatars/#{named.id}/']"
              )
 
       refute has_element?(lv, "#actor-panel li img[src*='/avatars/#{unnamed.id}']")

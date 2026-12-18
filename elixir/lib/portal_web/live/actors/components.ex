@@ -1705,7 +1705,7 @@ defmodule PortalWeb.Actors.Components do
       <img
         :if={@photo?}
         loading={if @size == "md", do: "lazy", else: "eager"}
-        src={~p"/#{@account}/avatars/#{@identity_id}?#{[v: Portal.Avatars.version(@etag)]}"}
+        src={~p"/#{@account.id}/avatars/#{@identity_id}/#{Portal.Avatars.version(@etag)}"}
         alt=""
         class="size-full rounded-full object-cover bg-neutral-100"
       />

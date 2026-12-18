@@ -18,6 +18,84 @@ defmodule PortalWeb.AvatarControllerTest do
     %{account: account, admin: admin, identity: identity, store: store}
   end
 
+  defp photo_path(account, identity) do
+    ~p"/#{account.id}/avatars/#{identity.id}/#{Portal.Avatars.version(identity.avatar_etag)}"
+  end
+
+  test "a cold versioned photo checks permission and loads metadata in one read",
+       %{conn: conn} = ctx do
+    auth = authorize_conn(conn, ctx.admin)
+
+    queries =
+      Portal.RepoQueryHelpers.capture_queries(fn ->
+        resp = get(auth, photo_path(ctx.account, ctx.identity))
+        assert response(resp, 200) == png()
+        assert get_resp_header(resp, "cache-control") == ["private, max-age=31536000, immutable"]
+        assert get_resp_header(resp, "content-type") == ["image/png"]
+        assert get_resp_header(resp, "x-content-type-options") == ["nosniff"]
+      end)
+
+    assert [query] = queries
+    assert query =~ "portal_sessions"
+    assert query =~ "external_identities"
+  end
+
+  test "a version is insufficient without a current admin session", %{conn: conn} = ctx do
+    path = photo_path(ctx.account, ctx.identity)
+    assert response(get(conn, path), 404) == ""
+    auth = authorize_conn(conn, ctx.admin)
+    Portal.Repo.update_all(Portal.Actor, set: [type: :account_user])
+    assert response(get(auth, path), 404) == ""
+  end
+
+  test "a signed cookie stops working on session revocation", %{conn: conn} = ctx do
+    auth = authorize_conn(conn, ctx.admin)
+    Portal.Repo.delete_all(Portal.PortalSession)
+    assert response(get(auth, photo_path(ctx.account, ctx.identity)), 404) == ""
+  end
+
+  test "rejects a disabled account", %{conn: conn} = ctx do
+    auth = authorize_conn(conn, ctx.admin)
+    Portal.Repo.update_all(Portal.Account, set: [is_disabled: true])
+    assert response(get(auth, photo_path(ctx.account, ctx.identity)), 404) == ""
+  end
+
+  test "rejects a disabled provider", %{conn: conn} = ctx do
+    auth = authorize_conn(conn, ctx.admin)
+    Portal.Repo.update_all(Portal.EmailOTP.AuthProvider, set: [is_disabled: true])
+    assert response(get(auth, photo_path(ctx.account, ctx.identity)), 404) == ""
+  end
+
+  test "rejects disabled actors and expired sessions", %{conn: conn} = ctx do
+    auth = authorize_conn(conn, ctx.admin)
+    path = photo_path(ctx.account, ctx.identity)
+    Portal.Repo.update_all(Portal.Actor, set: [is_disabled: true])
+    assert response(get(auth, path), 404) == ""
+    Portal.Repo.update_all(Portal.Actor, set: [is_disabled: false])
+
+    Portal.Repo.update_all(Portal.PortalSession,
+      set: [expires_at: DateTime.add(DateTime.utc_now(), -60)]
+    )
+
+    assert response(get(auth, path), 404) == ""
+  end
+
+  test "rejects an identity in a different account even with a valid admin cookie",
+       %{conn: conn} = ctx do
+    other = account_fixture()
+    auth = authorize_conn(conn, admin_actor_fixture(account: other))
+    assert response(get(auth, photo_path(other, ctx.identity)), 404) == ""
+    assert response(get(auth, photo_path(ctx.account, ctx.identity)), 404) == ""
+  end
+
+  test "rejects a stale version and removed photo", %{conn: conn} = ctx do
+    auth = authorize_conn(conn, ctx.admin)
+    path = photo_path(ctx.account, ctx.identity)
+    assert response(get(auth, path <> "stale"), 404) == ""
+    Portal.Repo.update_all(Portal.ExternalIdentity, set: [avatar_etag: nil])
+    assert response(get(auth, path), 404) == ""
+  end
+
   test "serves the photo with a content type taken from its bytes", %{conn: conn} = ctx do
     conn =
       conn |> authorize_conn(ctx.admin) |> get(~p"/#{ctx.account}/avatars/#{ctx.identity.id}")

@@ -298,6 +298,13 @@ defmodule PortalWeb.Router do
     end
   end
 
+  # Versioned photos check the signed account cookie and current admin
+  # permissions in the same query as the photo. Keep slug URLs working below.
+  scope "/:account_id", PortalWeb do
+    pipe_through :public
+    get "/avatars/:id/:version", AvatarController, :versioned
+  end
+
   # Authenticated admin routes
   scope "/:account_id_or_slug", PortalWeb do
     pipe_through [
