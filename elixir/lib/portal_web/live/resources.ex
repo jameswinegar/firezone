@@ -1187,18 +1187,12 @@ defmodule PortalWeb.Resources do
       |> Postures.put_device_trust(socket.assigns.resource_grant.postures)
 
     result =
-      Enum.reduce_while(selected_group_ids, :ok, fn group_id, :ok ->
-        attrs =
-          Map.merge(condition_attrs, %{
-            "resource_id" => resource.id,
-            "group_id" => group_id
-          })
-
-        case Database.insert_policy(attrs, socket.assigns.subject) do
-          {:ok, _policy} -> {:cont, :ok}
-          {:error, changeset} -> {:halt, {:error, changeset}}
-        end
-      end)
+      PortalWeb.BulkAccess.grant_groups(
+        selected_group_ids,
+        resource,
+        condition_attrs,
+        socket.assigns.subject
+      )
 
     case result do
       :ok ->
@@ -2093,24 +2087,6 @@ defmodule PortalWeb.Resources do
       end
     end
 
-    def insert_policy(attrs, subject) do
-      changeset =
-        %Portal.Policy{}
-        |> cast(
-          attrs,
-          ~w[description group_id resource_id flow_log_uploads_enabled device_trust trust_anchor_ids postures]a
-        )
-        |> validate_required(~w[group_id resource_id]a)
-        |> cast_embed(:conditions, with: &Portal.Policies.Condition.changeset/3)
-        |> Portal.Policy.changeset()
-        |> put_change(:account_id, subject.account.id)
-        |> populate_group_idp_id(subject)
-        |> Portal.Policy.default_flow_log_uploads_for_internet_resource(attrs, subject)
-
-      Safe.scoped(changeset, subject)
-      |> Safe.insert()
-    end
-
     def delete_resource(resource, subject) do
       Safe.scoped(resource, subject)
       |> Safe.delete()
@@ -2151,21 +2127,6 @@ defmodule PortalWeb.Resources do
         |> Safe.scoped(subject)
         |> Safe.all()
       end)
-    end
-
-    defp populate_group_idp_id(changeset, subject) do
-      case get_change(changeset, :group_id) do
-        nil ->
-          changeset
-
-        group_id ->
-          idp_id =
-            from(g in Group, where: g.id == ^group_id, select: g.idp_id)
-            |> Safe.scoped(subject)
-            |> Safe.one()
-
-          put_change(changeset, :group_idp_id, idp_id)
-      end
     end
 
     def cursor_fields do

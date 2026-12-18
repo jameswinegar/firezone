@@ -1325,9 +1325,11 @@ defmodule PortalWeb.Actors do
       end)
 
     removal_results =
-      Enum.map(socket.assigns.actor_group_membership.pending_group_removals, fn group_id ->
-        Database.remove_group_member(group_id, actor, subject)
-      end)
+      PortalWeb.BulkAccess.remove_memberships(
+        socket.assigns.actor_group_membership.pending_group_removals,
+        actor,
+        subject
+      )
 
     groups = Database.get_groups_for_actor(actor.id, subject)
 
@@ -1934,21 +1936,6 @@ defmodule PortalWeb.Actors do
       |> Portal.Membership.changeset()
       |> Safe.scoped(subject)
       |> Safe.insert()
-    end
-
-    @spec remove_group_member(Ecto.UUID.t(), Portal.Actor.t(), Portal.Authentication.Subject.t()) ::
-            {:ok, Portal.Membership.t()} | {:error, any()} | nil
-    def remove_group_member(group_id, actor, subject) do
-      with %Portal.Membership{} = membership <- fetch_membership(group_id, actor, subject) do
-        Safe.scoped(membership, subject) |> Safe.delete()
-      end
-    end
-
-    defp fetch_membership(group_id, actor, subject) do
-      from(m in Portal.Membership, as: :memberships)
-      |> where([memberships: m], m.group_id == ^group_id and m.actor_id == ^actor.id)
-      |> Safe.scoped(subject)
-      |> Safe.one()
     end
 
     # A directory photo first, then the newest sign-in photo.
