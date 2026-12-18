@@ -1359,10 +1359,11 @@ defmodule PortalWeb.Devices do
     def list_policy_authorizations_for_device(device, subject, page \\ 1) do
       offset = (page - 1) * @page_size
 
+      page_ids = authorization_page(subject.account.id, device.id, offset)
+
       from(pa in PolicyAuthorization, as: :policy_authorizations)
-      |> where(
-        [policy_authorizations: pa],
-        pa.initiating_device_id == ^device.id or pa.receiving_device_id == ^device.id
+      |> join(:inner, [policy_authorizations: pa], row in subquery(page_ids),
+        on: row.account_id == pa.account_id and row.id == pa.id
       )
       |> join(:inner, [policy_authorizations: pa], p in Policy,
         on: p.id == pa.policy_id and p.account_id == pa.account_id,
@@ -1401,8 +1402,6 @@ defmodule PortalWeb.Devices do
         }
       )
       |> order_by([policy_authorizations: pa], desc: pa.inserted_at, desc: pa.id)
-      |> limit(^(@page_size + 1))
-      |> offset(^offset)
       |> Safe.scoped(subject)
       |> Safe.all()
       |> case do
@@ -1413,6 +1412,35 @@ defmodule PortalWeb.Devices do
           has_next = length(rows) > @page_size
           {Enum.take(rows, @page_size), has_next}
       end
+    end
+
+    # Either side can supply the whole page. Merge the two ordered prefixes
+    # before joining the rows shown in the panel, applying the offset just once.
+    defp authorization_page(account_id, device_id, offset) do
+      candidates =
+        from(pa in PolicyAuthorization,
+          where: pa.account_id == ^account_id,
+          order_by: [desc: pa.inserted_at, desc: pa.id],
+          limit: ^(offset + @page_size + 1),
+          select: map(pa, [:account_id, :id, :inserted_at])
+        )
+
+      received = where(candidates, [pa], pa.receiving_device_id == ^device_id)
+
+      initiated =
+        where(
+          candidates,
+          [pa],
+          pa.initiating_device_id == ^device_id and
+            fragment("? IS DISTINCT FROM ?", pa.receiving_device_id, type(^device_id, :binary_id))
+        )
+
+      from(pa in subquery(received))
+      |> union_all(^initiated)
+      |> subquery()
+      |> order_by([pa], desc: pa.inserted_at, desc: pa.id)
+      |> offset(^offset)
+      |> limit(^(@page_size + 1))
     end
 
     @doc """
