@@ -251,25 +251,15 @@ defmodule Portal.Iru.Sync do
      }}
   ]
 
-  @prism_clear_fields Map.new(@prism_categories, fn {category, _step, mapping} ->
-                        fields =
-                          mapping
-                          |> Map.values()
-                          |> List.flatten()
-                          |> Enum.map(&elem(&1, 0))
+  @prism_fields Map.new(@prism_categories, fn {category, _step, mapping} ->
+                  fields =
+                    mapping
+                    |> Map.values()
+                    |> List.flatten()
+                    |> Enum.map(&elem(&1, 0))
 
-                        {category, fields}
-                      end)
-
-  @prism_replace_fields Map.new(@prism_categories, fn {category, _step, mapping} ->
-                          fields =
-                            mapping
-                            |> Map.values()
-                            |> List.flatten()
-                            |> Enum.map(&elem(&1, 0))
-
-                          {category, fields ++ [:updated_at]}
-                        end)
+                  {category, fields}
+                end)
 
   defp sync_devices(provider, client, started_at) do
     APIClient.stream_devices(client)
@@ -345,7 +335,7 @@ defmodule Portal.Iru.Sync do
   # every subscription, so a fleet with no FileVault visibility still deserves
   # its device list.
   defp sync_prism_category(provider, client, {category, step, mapping}, synced_ids) do
-    replace_fields = Map.fetch!(@prism_replace_fields, category)
+    replace_fields = Map.fetch!(@prism_fields, category)
 
     reported =
       APIClient.stream_prism(client, category)
@@ -376,7 +366,7 @@ defmodule Portal.Iru.Sync do
   # all leave the columns behind, and a stale FileVault or firewall answer is
   # worse than no answer.
   defp clear_unreported(provider, category, _synced_ids, :refused) do
-    Database.clear_prism_fields(provider, Map.fetch!(@prism_clear_fields, category))
+    Database.clear_prism_fields(provider, Map.fetch!(@prism_fields, category))
   end
 
   defp clear_unreported(provider, category, synced_ids, reported) do
@@ -387,7 +377,7 @@ defmodule Portal.Iru.Sync do
       unreported ->
         Database.clear_prism_fields(
           provider,
-          Map.fetch!(@prism_clear_fields, category),
+          Map.fetch!(@prism_fields, category),
           unreported
         )
     end
@@ -413,7 +403,7 @@ defmodule Portal.Iru.Sync do
       |> take(row, mapping.datetime, &parse_datetime/1)
     end)
     |> Enum.chunk_every(@upsert_chunk_size)
-    |> Enum.each(&Database.upsert_devices(&1, replace_fields))
+    |> Enum.each(&Database.upsert_prism(&1, replace_fields))
   end
 
   defp take(attrs, source, fields, cast) do
@@ -492,9 +482,38 @@ defmodule Portal.Iru.Sync do
       )
     end
 
+    def upsert_prism(rows, fields) do
+      # Compare all fields the category reports, including collection times.
+      # updated_at changes on every poll and is not part of the payload.
+      changed =
+        Enum.reduce(fields, dynamic(false), fn column, acc ->
+          name = Atom.to_string(column)
+
+          dynamic(
+            [d],
+            ^acc or
+              fragment("? IS DISTINCT FROM EXCLUDED.?", field(d, ^column), identifier(^name))
+          )
+        end)
+
+      updates =
+        Enum.map(fields ++ [:updated_at], fn column ->
+          name = Atom.to_string(column)
+          {column, dynamic([], fragment("EXCLUDED.?", identifier(^name)))}
+        end)
+
+      conflict = from(d in Iru.Device, where: ^changed, update: [set: ^updates])
+
+      Safe.unscoped()
+      |> Safe.insert_all(Iru.Device, rows,
+        conflict_target: [:account_id, :iru_id],
+        on_conflict: conflict
+      )
+    end
+
     def clear_prism_fields(provider, fields) do
       provider
-      |> devices_query()
+      |> devices_query(fields)
       |> Safe.unscoped()
       |> Safe.update_all(set: cleared(fields))
     end
@@ -504,15 +523,21 @@ defmodule Portal.Iru.Sync do
       |> Enum.chunk_every(@clear_chunk_size)
       |> Enum.each(fn chunk ->
         provider
-        |> devices_query()
+        |> devices_query(fields)
         |> where([d], d.iru_id in ^chunk)
         |> Safe.unscoped()
         |> Safe.update_all(set: cleared(fields))
       end)
     end
 
-    defp devices_query(provider) do
+    defp devices_query(provider, fields) do
+      populated =
+        Enum.reduce(fields, dynamic(false), fn column, acc ->
+          dynamic([d], ^acc or not is_nil(field(d, ^column)))
+        end)
+
       from(d in Iru.Device,
+        where: ^populated,
         where: d.account_id == ^provider.account_id,
         where: d.posture_provider_id == ^provider.id
       )

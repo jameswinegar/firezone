@@ -12,6 +12,28 @@ defmodule Portal.Iru.SyncTest do
     :ok
   end
 
+  test "Prism skips identical reports and empty clears, distinguishing false from nil" do
+    provider = iru_posture_provider_fixture()
+    device = iru_device_fixture(provider: provider, filevault_enabled: false)
+    fields = [:filevault_enabled, :filevault_collected_at]
+
+    row =
+      Map.take(
+        device,
+        fields ++
+          [:account_id, :iru_id, :posture_provider_id, :synced_at, :inserted_at, :updated_at]
+      )
+
+    row = %{row | updated_at: DateTime.add(row.updated_at, 60)}
+    assert {0, nil} = Sync.Database.upsert_prism([row], fields)
+    newer = %{row | filevault_collected_at: row.updated_at}
+    assert {1, nil} = Sync.Database.upsert_prism([newer], fields)
+    assert {1, nil} = Sync.Database.upsert_prism([%{newer | filevault_enabled: nil}], fields)
+    assert {1, nil} = Sync.Database.upsert_prism([newer], fields)
+    assert {1, nil} = Sync.Database.clear_prism_fields(provider, fields)
+    assert {0, nil} = Sync.Database.clear_prism_fields(provider, fields)
+  end
+
   test "stores every device in the tenant" do
     provider = iru_posture_provider_fixture()
 
