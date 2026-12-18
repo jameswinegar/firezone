@@ -316,11 +316,6 @@ defmodule Portal.Cache.Client do
           {:ok, [Portal.Cache.Cacheable.Resource.t()], [Ecto.UUID.t()], t()}
 
   def add_membership(cache, client, subject) do
-    # TODO: Optimization
-    # For simplicity, we rehydrate the cache here. This could be made more efficient by calculating which
-    # policies and resources we are missing, and selectively fetching, filtering, and updating the cache.
-    # This is not expected to cause an issue in production since in most cases, bulk new memberships would imply
-    # bulk new groups, which shouldn't have much if any policies associated to them.
     previously_connectable = cache.connectable_resources
 
     # Use the previous connectable IDs so that the recomputation yields the difference
@@ -427,31 +422,43 @@ defmodule Portal.Cache.Client do
         ) ::
           {:ok, [Portal.Cache.Cacheable.Resource.t()], [Ecto.UUID.t()], t()}
 
-  def add_policy(cache, %Policy{is_disabled: true}, _client, _subject) do
-    {:ok, [], [], cache}
+  def add_policy(cache, policy, client, subject) do
+    add_policies(cache, [policy], client, subject)
   end
 
-  def add_policy(cache, %{resource_id: resource_id} = policy, client, subject) do
-    policy = Portal.Cache.Cacheable.to_cache(policy)
+  # Fetch only missing resources of enabled policies for this client's groups.
+  # A replayed insert may refer to a resource that's already gone.
+  def add_policies(cache, policies, client, subject) do
+    candidates =
+      for policy <- policies,
+          not policy.is_disabled,
+          cached = Cache.Cacheable.to_cache(policy),
+          Map.has_key?(cache.memberships, cached.group_id),
+          do: cached
 
-    with true <- Map.has_key?(cache.memberships, policy.group_id),
-         {:ok, cache} <- put_policy_resource(cache, policy.resource_id, resource_id, subject) do
-      cache = %{cache | policies: Map.put(cache.policies, policy.id, policy)}
+    ids =
+      for policy <- candidates,
+          not Map.has_key?(cache.resources, policy.resource_id),
+          uniq: true,
+          do: load!(policy.resource_id)
+
+    resources =
+      for resource <- Database.resources_by_ids(ids, subject),
+          cached = Cache.Cacheable.to_cache(resource),
+          into: cache.resources,
+          do: {cached.id, cached}
+
+    additions =
+      for policy <- candidates,
+          Map.has_key?(resources, policy.resource_id),
+          into: %{},
+          do: {policy.id, policy}
+
+    if map_size(additions) == 0 do
+      {:ok, [], [], cache}
+    else
+      cache = %{cache | policies: Map.merge(cache.policies, additions), resources: resources}
       recompute_connectable_resources(cache, client, subject)
-    else
-      _ -> {:ok, [], [], cache}
-    end
-  end
-
-  # A replayed insert can name a resource that has since been deleted.
-  defp put_policy_resource(cache, resource_id_bytes, resource_id, subject) do
-    if Map.has_key?(cache.resources, resource_id_bytes) do
-      {:ok, cache}
-    else
-      with {:ok, resource} <- Database.fetch_resource_by_id(resource_id, subject) do
-        resource = Portal.Cache.Cacheable.to_cache(resource)
-        {:ok, %{cache | resources: Map.put(cache.resources, resource.id, resource)}}
-      end
     end
   end
 
@@ -996,21 +1003,20 @@ defmodule Portal.Cache.Client do
       end
     end
 
-    def fetch_resource_by_id(id, subject) do
-      result =
-        from(r in Portal.Resource,
-          left_join: s in assoc(r, :site),
-          on: s.account_id == r.account_id,
-          where: r.id == ^id,
-          preload: [site: s]
-        )
-        |> Safe.scoped(subject)
-        |> Safe.one()
+    def resources_by_ids([], _subject), do: []
 
-      case result do
-        nil -> {:error, :not_found}
-        {:error, :unauthorized} -> {:error, :unauthorized}
-        resource -> {:ok, resource}
+    def resources_by_ids(ids, subject) do
+      from(r in Portal.Resource,
+        left_join: s in assoc(r, :site),
+        on: s.account_id == r.account_id,
+        where: r.id in ^ids,
+        preload: [site: s]
+      )
+      |> Safe.scoped(subject)
+      |> Safe.all()
+      |> case do
+        {:error, :unauthorized} -> []
+        resources -> resources
       end
     end
 

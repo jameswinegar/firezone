@@ -2656,6 +2656,114 @@ defmodule PortalAPI.Client.ChannelTest do
   end
 
   describe "handle_info/2 for change events" do
+    test "one refresh per membership transaction and immediate presence", %{
+      client: client,
+      subject: subject,
+      actor: actor,
+      account: account
+    } do
+      {:ok, _, _, cache} =
+        Portal.Cache.Client.recompute_connectable_resources(nil, client, subject,
+          protocol_version: 3
+        )
+
+      socket = %PortalAPI.Protocol.Socket{
+        assigns: %{
+          cache: cache,
+          client: client,
+          subject: subject,
+          client_version: "1.5.16",
+          protocol_version: 3
+        }
+      }
+
+      members =
+        for _ <- 1..3,
+            do:
+              membership_fixture(
+                account: account,
+                actor: actor,
+                group: group_fixture(account: account)
+              )
+
+      deliver = fn socket, member, txn, index ->
+        change = %Changes.Change{lsn: Bitwise.bsl(txn, 64) + index, op: :insert, struct: member}
+        {:noreply, socket} = PortalAPI.Client.Protocol.handle_info(change, socket)
+        assert socket.assigns.last_lsn == change.lsn
+        socket
+      end
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          [first, second, third] = members
+          socket = deliver.(socket, first, 1, 1)
+          assert %{metas: metas} = Presence.Devices.Account.get(account.id, client.id)
+          assert Enum.any?(metas, &(third.group_id in &1.group_ids))
+          socket |> deliver.(second, 1, 2) |> deliver.(third, 1, 3) |> deliver.(third, 2, 1)
+        end)
+
+      assert Enum.count(
+               queries,
+               &(String.contains?(&1, ~s(FROM "memberships")) and
+                   not String.contains?(&1, ~s(FROM "policies")))
+             ) == 2
+    end
+
+    test "a burst shares the resource read and an immediately following delete wins", %{
+      client: client,
+      subject: subject,
+      actor: actor,
+      account: account
+    } do
+      group = group_fixture(account: account)
+      membership_fixture(account: account, actor: actor, group: group)
+
+      {:ok, _, _, cache} =
+        Portal.Cache.Client.recompute_connectable_resources(nil, client, subject,
+          protocol_version: 3
+        )
+
+      socket = %PortalAPI.Protocol.Socket{
+        assigns: %{cache: cache, client: client, subject: subject, protocol_version: 3}
+      }
+
+      site = site_fixture(account: account)
+
+      policies =
+        for _ <- 1..4 do
+          resource = dns_resource_fixture(account: account, site: site)
+          policy_fixture(account: account, group: group, resource: resource)
+        end
+
+      [first | rest] = policies
+
+      queries =
+        Portal.RepoQueryHelpers.capture_queries(fn ->
+          socket =
+            Enum.with_index(policies, 1)
+            |> Enum.reduce(socket, fn {policy, pos}, socket ->
+              change = %Changes.Change{lsn: pos, op: :insert, struct: policy}
+              {:noreply, socket} = PortalAPI.Client.Protocol.handle_info(change, socket)
+              socket
+            end)
+
+          delete = %Changes.Change{lsn: 5, op: :delete, old_struct: first}
+          {:noreply, socket} = PortalAPI.Client.Protocol.handle_info(delete, socket)
+          assert socket.assigns.last_lsn == 5
+          refute Map.has_key?(socket.assigns.cache.policies, Ecto.UUID.dump!(first.id))
+
+          for p <- rest,
+              do: assert(Map.has_key?(socket.assigns.cache.policies, Ecto.UUID.dump!(p.id)))
+
+          assert_receive :flush_policy_inserts
+
+          assert {:noreply, ^socket} =
+                   PortalAPI.Client.Protocol.handle_info(:flush_policy_inserts, socket)
+        end)
+
+      assert Enum.count(queries, &String.contains?(&1, ~s(FROM "resources"))) == 1
+    end
+
     test "ignores out of order %Change{}", %{client: client, subject: subject} do
       socket = join_channel(client, subject)
       assert_push "init", _init_payload
