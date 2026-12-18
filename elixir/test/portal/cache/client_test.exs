@@ -883,14 +883,14 @@ defmodule Portal.Cache.ClientTest do
     end
   end
 
-  describe "fetch_resource_by_id/2 not_found path" do
-    test "returns :not_found for an unknown resource id" do
+  describe "resources_by_ids/2" do
+    test "skips missing and out-of-account resources" do
       account = account_fixture()
       actor = actor_fixture(type: :account_admin_user, account: account)
       subject = subject_fixture(account: account, actor: actor, type: :client)
 
-      assert Cache.Database.fetch_resource_by_id(Ecto.UUID.generate(), subject) ==
-               {:error, :not_found}
+      other = resource_fixture(account: account_fixture())
+      assert Cache.Database.resources_by_ids([Ecto.UUID.generate(), other.id], subject) == []
     end
   end
 

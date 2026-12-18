@@ -115,6 +115,18 @@ defmodule PortalAPI.Client.Protocol do
   ##### Reacting to domain events ####
   ####################################
 
+  # Session still checks each position. Batch only inserts already waiting
+  # in this mailbox. Flush before any other event, particularly a revocation.
+  def handle_info(%Change{op: :insert, struct: %Portal.Policy{}} = change, socket) do
+    Session.apply_change(socket, socket.assigns.client, change, &queue_policy_insert/2)
+  end
+
+  def handle_info(:flush_policy_inserts, socket), do: {:noreply, flush_policy_inserts(socket)}
+
+  def handle_info(message, %{assigns: %{policy_inserts: [_ | _]}} = socket) do
+    handle_info(message, flush_policy_inserts(socket))
+  end
+
   def handle_info(%Change{} = change, socket) do
     last_lsn = Map.get(socket.assigns, :last_lsn, 0)
 
@@ -488,6 +500,29 @@ defmodule PortalAPI.Client.Protocol do
   # Catch-all for messages we don't handle
   def handle_info(_message, socket), do: {:noreply, socket}
 
+  defp queue_policy_insert(%Change{struct: policy}, socket) do
+    pending = Map.get(socket.assigns, :policy_inserts, [])
+    if pending == [], do: send(self(), :flush_policy_inserts)
+    socket = assign(socket, :policy_inserts, [policy | pending])
+
+    # Bound the size of a single IN query and work per mailbox turn.
+    if length(pending) >= 255,
+      do: {:noreply, flush_policy_inserts(socket)},
+      else: {:noreply, socket}
+  end
+
+  defp flush_policy_inserts(%{assigns: %{policy_inserts: [_ | _] = pending}} = socket) do
+    %{cache: cache, client: client, subject: subject} = socket.assigns
+
+    {:noreply, socket} =
+      Cache.Client.add_policies(cache, Enum.reverse(pending), client, subject)
+      |> push_resource_updates(socket)
+
+    assign(socket, :policy_inserts, [])
+  end
+
+  defp flush_policy_inserts(socket), do: socket
+
   defp flush_policy_authorizations(entries) do
     {inserted, failed} =
       Batch.insert_all(Portal.PolicyAuthorization, entries,
@@ -685,6 +720,10 @@ defmodule PortalAPI.Client.Protocol do
   ##### Client-initiated actions #####
   ####################################
 
+  def handle_in(event, payload, %{assigns: %{policy_inserts: [_ | _]}} = socket) do
+    handle_in(event, payload, flush_policy_inserts(socket))
+  end
+
   # Connlib intercepts DNS queries for `<slug>.firezone.network`. A name the client may reach
   # resolves straight away. Every other name answers after the same delay, so the account's
   # devices cannot be listed by guessing names: `not_a_device` if it labels a pool the client
@@ -826,6 +865,10 @@ defmodule PortalAPI.Client.Protocol do
   Handles the messages that only older clients send, and then all others. Only the Phoenix
   channels call it, as older clients connect only through them.
   """
+  def handle_legacy_in(event, payload, %{assigns: %{policy_inserts: [_ | _]}} = socket) do
+    handle_legacy_in(event, payload, flush_policy_inserts(socket))
+  end
+
   # This message is sent by the client to request authorization for a resource served by a
   # gateway or, on the v2 protocol, a device pool member.
   #
@@ -2209,19 +2252,31 @@ defmodule PortalAPI.Client.Protocol do
   # MEMBERSHIPS
 
   defp handle_change(
-         %Change{op: :insert, struct: %Portal.Membership{actor_id: actor_id}},
+         %Change{
+           op: :insert,
+           struct: %Portal.Membership{actor_id: actor_id} = membership,
+           lsn: lsn
+         },
          %{assigns: %{client: %{actor_id: id}}} = socket
        )
        when id == actor_id do
-    {:noreply, socket} =
-      Cache.Client.add_membership(
-        socket.assigns.cache,
-        socket.assigns.client,
-        socket.assigns.subject
-      )
-      |> push_resource_updates(socket)
+    # Consumer places the commit position above the row LSN. The first
+    # synchronous refresh sees the entire transaction and publishes presence
+    # immediately. Only skip rows already reflected in that exact snapshot.
+    commit = Bitwise.bsr(lsn, 64)
+    cache = socket.assigns.cache
 
-    {:noreply, track_presence(socket)}
+    if socket.assigns[:membership_commit] == commit and
+         Map.get(cache.memberships, Ecto.UUID.dump!(membership.group_id)) ==
+           Ecto.UUID.dump!(membership.id) do
+      {:noreply, socket}
+    else
+      {:noreply, socket} =
+        Cache.Client.add_membership(cache, socket.assigns.client, socket.assigns.subject)
+        |> push_resource_updates(socket)
+
+      {:noreply, socket |> assign(:membership_commit, commit) |> track_presence()}
+    end
   end
 
   defp handle_change(
