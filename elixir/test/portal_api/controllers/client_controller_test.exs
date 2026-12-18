@@ -22,6 +22,28 @@ defmodule PortalAPI.ClientControllerTest do
   end
 
   describe "index/2" do
+    test "filtered client pages round trip a cursor across equal timestamps", %{
+      account: account,
+      subject: subject,
+      client: first
+    } do
+      second = client_fixture(account: account)
+      client_fixture()
+      Portal.Repo.update!(Ecto.Changeset.change(second, inserted_at: first.inserted_at))
+      [low, high] = Enum.sort([first.id, second.id])
+
+      page = fn cursor ->
+        PortalAPI.ClientController.Database.list_clients(subject,
+          filter: [last_seen_after: DateTime.add(first.inserted_at, -60)],
+          page: [limit: 1, cursor: cursor]
+        )
+      end
+
+      assert {:ok, [%Device{id: ^low}], %{count: 2, next_page_cursor: next}} = page.(nil)
+      assert {:ok, [%Device{id: ^high}], %{count: 2, previous_page_cursor: prev}} = page.(next)
+      assert {:ok, [%Device{id: ^low}], %{count: 2}} = page.(prev)
+    end
+
     test "can read the client page in cursor order from the index", %{subject: subject} do
       statements =
         Portal.RepoQueryHelpers.capture_statements(fn ->

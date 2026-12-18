@@ -344,7 +344,9 @@ defmodule PortalAPI.ClientController do
       from(d in Device, as: :devices)
       |> where([devices: d], d.type == :client)
       |> Safe.scoped(subject)
-      |> Safe.list(__MODULE__, opts)
+      # Limit the sort to the matches when a rare filter could make LIMIT
+      # walk the whole client page index. Keep the normal path for broad lists.
+      |> Safe.list(__MODULE__, Keyword.put(opts, :filter_before_paging, {:devices, 2_048}))
     end
 
     def filters do
