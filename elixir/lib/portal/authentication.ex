@@ -295,6 +295,11 @@ defmodule Portal.Authentication do
     Database.fetch_portal_session(account_id, session_id)
   end
 
+  @doc "Active portal session joined to its enabled actor, for scoped reads in the same query."
+  def active_portal_session_query(account_id, session_id) do
+    Database.active_portal_session_query(account_id, session_id)
+  end
+
   def delete_portal_session(%PortalSession{} = session) do
     Database.delete_portal_session(session)
   end
@@ -1083,7 +1088,7 @@ defmodule Portal.Authentication do
       |> Safe.insert_all(SessionLog, [attrs])
     end
 
-    def fetch_portal_session(account_id, id) do
+    def active_portal_session_query(account_id, id) do
       enabled_provider_ids = enabled_auth_provider_ids_subquery()
 
       from(ps in PortalSession,
@@ -1093,9 +1098,13 @@ defmodule Portal.Authentication do
         where: ps.id == ^id,
         where: ps.expires_at > ^DateTime.utc_now(),
         where: a.is_disabled == false,
-        where: ps.auth_provider_id in subquery(enabled_provider_ids),
-        preload: [actor: a]
+        where: ps.auth_provider_id in subquery(enabled_provider_ids)
       )
+    end
+
+    def fetch_portal_session(account_id, id) do
+      active_portal_session_query(account_id, id)
+      |> preload([_session, actor], actor: actor)
       |> Safe.unscoped()
       |> Safe.one()
       |> case do
