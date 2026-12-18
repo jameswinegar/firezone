@@ -1571,7 +1571,13 @@ defmodule PortalWeb.Actors do
            {:ok, filtered_query} <- Filter.filter(index_query(), __MODULE__, filter),
            count when is_integer(count) <-
              Safe.aggregate(Safe.scoped(filtered_query, subject), :count),
-           actor_ids <- list_actor_ids(filtered_query, paginator_opts, subject),
+           actor_ids <-
+             list_actor_ids(
+               filtered_query,
+               paginator_opts,
+               subject,
+               filter != [] and count <= 2_048
+             ),
            {actor_ids, metadata} <- OffsetPaginator.metadata(actor_ids, paginator_opts) do
         actors = fetch_actors_page(actor_ids, subject)
         {:ok, actors, %{metadata | count: count}}
@@ -1581,13 +1587,25 @@ defmodule PortalWeb.Actors do
       end
     end
 
-    defp list_actor_ids(filtered_query, paginator_opts, subject) do
+    defp list_actor_ids(filtered_query, paginator_opts, subject, small_filter?) do
       filtered_query
       |> select([actors: actors], actors.id)
       |> OffsetPaginator.query(paginator_opts)
+      |> sort_matches(paginator_opts.order_fields, small_filter?)
       |> Safe.scoped(subject)
       |> Safe.all()
     end
+
+    # For a small filtered result, sort the matches instead of walking the
+    # entire People index for a handful of late hits. The non-null row key
+    # compares in the same order as the default pair of ascending fields.
+    defp sort_matches(query, [{:actors, :asc, :inserted_at}, {:actors, :asc, :id}], true) do
+      query
+      |> exclude(:order_by)
+      |> order_by([actors: a], asc: fragment("ROW(?, ?)", a.inserted_at, a.id))
+    end
+
+    defp sort_matches(query, _, _), do: query
 
     defp fetch_actors_page([], _subject), do: []
 

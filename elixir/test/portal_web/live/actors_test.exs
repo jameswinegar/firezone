@@ -143,6 +143,25 @@ defmodule PortalWeb.ActorsTest do
       assert has_element?(lv, "#actor-#{disabled.id}", "Dana Disabled")
     end
 
+    test "selective People pages keep the ID tie-break and exact total", %{
+      account: account,
+      actor: actor
+    } do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+      other = admin_actor_fixture(account: account)
+      actor_fixture(account: account)
+      admin_actor_fixture()
+      Portal.Repo.update!(Ecto.Changeset.change(other, inserted_at: actor.inserted_at))
+
+      for {id, offset} <- Enum.with_index(Enum.sort([actor.id, other.id])) do
+        assert {:ok, [%{id: ^id}], %{count: 2}} =
+                 PortalWeb.Actors.Database.list_actors(subject,
+                   filter: [type: "admin"],
+                   page: [limit: 1, offset: offset]
+                 )
+      end
+    end
+
     test "the default People page can read IDs in index order", %{account: account, actor: actor} do
       subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
 
