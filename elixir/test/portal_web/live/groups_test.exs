@@ -85,6 +85,23 @@ defmodule PortalWeb.GroupsTest do
   end
 
   describe ":new action" do
+    test "creates the group with all selected members", %{
+      account: account,
+      actor: actor,
+      conn: conn
+    } do
+      members = for _ <- 1..3, do: actor_fixture(account: account)
+      {:ok, lv, _} = live(authorize_conn(conn, actor), ~p"/#{account}/groups/new")
+      for member <- members, do: render_click(lv, "add_member", %{"actor_id" => member.id})
+      lv |> form("#group-form", group: %{name: "On-call", member_search: ""}) |> render_submit()
+
+      group =
+        Repo.get_by!(Group, account_id: account.id, name: "On-call") |> Repo.preload(:memberships)
+
+      assert Enum.sort(Enum.map(group.memberships, & &1.actor_id)) ==
+               Enum.sort(Enum.map(members, & &1.id))
+    end
+
     test "renders create group form", %{conn: conn, account: account, actor: actor} do
       {:ok, _lv, html} =
         conn

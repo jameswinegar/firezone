@@ -1921,9 +1921,36 @@ defmodule PortalWeb.Groups do
     end
 
     def create(changeset, subject) do
-      changeset
-      |> Safe.scoped(subject)
-      |> Safe.insert()
+      # Keep cast_assoc validation, but insert the new members in one scoped
+      # statement in the same transaction as the group.
+      memberships = Ecto.Changeset.get_assoc(changeset, :memberships, :struct)
+      group = Ecto.Changeset.delete_change(changeset, :memberships)
+
+      Safe.transact(fn ->
+        with {:ok, group} <- group |> Safe.scoped(subject) |> Safe.insert(),
+             :ok <- insert_memberships(group, memberships, subject) do
+          {:ok, group}
+        end
+      end)
+    end
+
+    defp insert_memberships(_group, [], _subject), do: :ok
+
+    defp insert_memberships(group, memberships, subject) do
+      entries =
+        Enum.map(memberships, fn membership ->
+          %{
+            id: Ecto.UUID.generate(),
+            account_id: group.account_id,
+            group_id: group.id,
+            actor_id: membership.actor_id
+          }
+        end)
+
+      case Safe.scoped(subject) |> Safe.insert_all(Portal.Membership, entries) do
+        {count, nil} when is_integer(count) -> :ok
+        {:error, reason} -> {:error, reason}
+      end
     end
 
     def update(changeset, subject) do

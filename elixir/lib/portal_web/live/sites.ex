@@ -1453,10 +1453,37 @@ defmodule PortalWeb.Sites do
   def handle_info(
         %Phoenix.Socket.Broadcast{
           topic: "presences:account_devices:" <> _account_id,
-          payload: %{joins: joins}
+          payload: %{joins: joins, leaves: leaves}
         },
         socket
       ) do
+    if is_nil(socket.assigns.site_deploy.token) and unrelated_clients?(joins, leaves) do
+      {:noreply, socket}
+    else
+      refresh_sites_for_presence(socket, joins)
+    end
+  end
+
+  def handle_info(message, socket),
+    do: PortalWeb.Live.Helpers.handle_info_fallback(message, socket)
+
+  # Clients can also serve sites. Both sides of an update must be known to be
+  # unrelated, including when a device stops serving its last site.
+  defp unrelated_clients?(joins, leaves) do
+    (map_size(joins) > 0 or map_size(leaves) > 0) and
+      Enum.all?(joins, &unrelated_client?/1) and Enum.all?(leaves, &unrelated_client?/1)
+  end
+
+  defp unrelated_client?({_id, %{metas: [_ | _] = metas}}) do
+    Enum.all?(metas, fn
+      %{type: type, site_ids: []} when type in [:client, nil] -> true
+      _ -> false
+    end)
+  end
+
+  defp unrelated_client?(_), do: false
+
+  defp refresh_sites_for_presence(socket, joins) do
     socket =
       case site_deploy_connection_status(socket.assigns.site_deploy, joins) do
         :noop -> socket
@@ -1509,9 +1536,6 @@ defmodule PortalWeb.Sites do
 
     {:noreply, socket}
   end
-
-  def handle_info(message, socket),
-    do: PortalWeb.Live.Helpers.handle_info_fallback(message, socket)
 
   def handle_async(
         :device_search,
