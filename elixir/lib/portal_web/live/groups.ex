@@ -1431,6 +1431,9 @@ defmodule PortalWeb.Groups do
 
     def all do
       index_query()
+      |> join_member_counts()
+      |> join_policy_counts()
+      |> join_directories()
       |> hydrate_group_query()
     end
 
@@ -1438,37 +1441,42 @@ defmodule PortalWeb.Groups do
       from(groups in Portal.Group, as: :groups)
     end
 
-    defp joined_group_query(query) do
+    # The counts are lateral so that each one reads only its own group's rows. Postgres cannot
+    # drop a join to an account-wide GROUP BY subquery once the account filter is pushed into
+    # it, so the page count and page ids used to aggregate every membership in the account.
+    defp join_member_counts(query) do
       member_counts_query =
         from(m in Portal.Membership,
-          group_by: [m.account_id, m.group_id],
-          select: %{
-            account_id: m.account_id,
-            group_id: m.group_id,
-            count: count(m.actor_id)
-          }
+          where: m.account_id == parent_as(:groups).account_id,
+          where: m.group_id == parent_as(:groups).id,
+          group_by: m.account_id,
+          select: %{account_id: m.account_id, count: count(m.actor_id)}
         )
 
-      policy_counts_query =
-        from(p in Portal.Policy,
-          where: p.is_disabled == false,
-          group_by: [p.account_id, p.group_id],
-          select: %{
-            account_id: p.account_id,
-            group_id: p.group_id,
-            count: count(p.id)
-          }
-        )
-
-      query
-      |> join(:left, [groups: g], mc in subquery(member_counts_query),
-        on: mc.group_id == g.id and mc.account_id == g.account_id,
+      join(query, :left_lateral, [groups: g], mc in subquery(member_counts_query),
+        on: mc.account_id == g.account_id,
         as: :member_counts
       )
-      |> join(:left, [groups: g], pc in subquery(policy_counts_query),
-        on: pc.group_id == g.id and pc.account_id == g.account_id,
+    end
+
+    defp join_policy_counts(query) do
+      policy_counts_query =
+        from(p in Portal.Policy,
+          where: p.account_id == parent_as(:groups).account_id,
+          where: p.group_id == parent_as(:groups).id,
+          where: p.is_disabled == false,
+          group_by: p.account_id,
+          select: %{account_id: p.account_id, count: count(p.id)}
+        )
+
+      join(query, :left_lateral, [groups: g], pc in subquery(policy_counts_query),
+        on: pc.account_id == g.account_id,
         as: :policy_counts
       )
+    end
+
+    defp join_directories(query) do
+      query
       |> join(:left, [groups: g], d in Directory,
         on: d.id == g.directory_id and d.account_id == g.account_id,
         as: :directory
@@ -1511,7 +1519,6 @@ defmodule PortalWeb.Groups do
 
     defp index_query do
       base_group_query()
-      |> joined_group_query()
       |> where(
         [groups: g],
         not (g.type == :managed and is_nil(g.idp_id) and g.name == "Everyone")
@@ -1533,37 +1540,29 @@ defmodule PortalWeb.Groups do
       {filter, opts} = Keyword.pop(opts, :filter, [])
       {order_by, opts} = Keyword.pop(opts, :order_by, [])
       {page_opts, _opts} = Keyword.pop(opts, :page, [])
-      base_query = index_query()
 
-      # Apply manual ordering with NULLS LAST for count field
-      {query, final_order_by} =
+      # Apply manual ordering with NULLS LAST for count field. Only this ordering joins the
+      # member counts; the total count and the default page ordering read groups alone.
+      {order_query, final_order_by} =
         case order_by do
           [{:member_counts, :desc, :count}] ->
             # Apply ordering manually with NULLS LAST, don't pass to Safe.list
-            updated_query =
-              base_query
-              |> order_by([member_counts: mc], fragment("? DESC NULLS LAST", mc.count))
-
-            {updated_query, []}
+            {&order_by_member_count(&1, :desc_nulls_last), []}
 
           [{:member_counts, :asc, :count}] ->
             # Apply ordering manually with NULLS FIRST, don't pass to Safe.list
-            updated_query =
-              base_query
-              |> order_by([member_counts: mc], fragment("? ASC NULLS FIRST", mc.count))
-
-            {updated_query, []}
+            {&order_by_member_count(&1, :asc_nulls_first), []}
 
           _ ->
             # Let Safe.list handle the ordering normally
-            {base_query, order_by}
+            {& &1, order_by}
         end
 
       with {:ok, paginator_opts} <- OffsetPaginator.init(__MODULE__, final_order_by, page_opts),
-           {:ok, filtered_query} <- Filter.filter(query, __MODULE__, filter),
+           {:ok, filtered_query} <- Filter.filter(index_query(), __MODULE__, filter),
            count when is_integer(count) <-
              Safe.aggregate(Safe.scoped(filtered_query, subject), :count),
-           group_ids <- list_group_ids(filtered_query, paginator_opts, subject),
+           group_ids <- list_group_ids(order_query.(filtered_query), paginator_opts, subject),
            {group_ids, metadata} <- OffsetPaginator.metadata(group_ids, paginator_opts) do
         groups = fetch_groups_page(group_ids, subject)
         {:ok, groups, %{metadata | count: count}}
@@ -1581,11 +1580,31 @@ defmodule PortalWeb.Groups do
       |> Safe.all()
     end
 
+    # Sorting needs every group's count, which one aggregate over the account computes faster
+    # than a lateral count per group.
+    defp order_by_member_count(query, direction) do
+      member_counts_query =
+        from(m in Portal.Membership,
+          group_by: [m.account_id, m.group_id],
+          select: %{account_id: m.account_id, group_id: m.group_id, count: count(m.actor_id)}
+        )
+
+      query
+      |> join(:left, [groups: g], mc in subquery(member_counts_query),
+        on: mc.group_id == g.id and mc.account_id == g.account_id,
+        as: :member_counts
+      )
+      |> order_by([member_counts: mc], [{^direction, mc.count}])
+    end
+
     defp fetch_groups_page([], _subject), do: []
 
     defp fetch_groups_page(group_ids, subject) do
       groups =
         index_query()
+        |> join_member_counts()
+        |> join_policy_counts()
+        |> join_directories()
         |> hydrate_group_query()
         |> where([groups: g], g.id in ^group_ids)
         |> Safe.scoped(subject)
