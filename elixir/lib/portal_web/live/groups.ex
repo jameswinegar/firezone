@@ -417,14 +417,11 @@ defmodule PortalWeb.Groups do
       |> Map.put("group_id", group.id)
 
     result =
-      Enum.reduce_while(selected_resource_ids, :ok, fn resource_id, :ok ->
-        attrs = Map.put(condition_attrs, "resource_id", resource_id)
-
-        case Database.insert_policy(attrs, socket.assigns.subject) do
-          {:ok, _policy} -> {:cont, :ok}
-          {:error, changeset} -> {:halt, {:error, changeset}}
-        end
-      end)
+      PortalWeb.BulkAccess.grant_resources(
+        selected_resource_ids,
+        condition_attrs,
+        socket.assigns.subject
+      )
 
     case result do
       {:error, :reauthentication_required} ->
@@ -1789,26 +1786,6 @@ defmodule PortalWeb.Groups do
       end
     end
 
-    def insert_policy(attrs, subject) do
-      import Ecto.Changeset
-
-      changeset =
-        %Portal.Policy{}
-        |> cast(
-          attrs,
-          ~w[group_id resource_id flow_log_uploads_enabled device_trust trust_anchor_ids postures]a
-        )
-        |> validate_required(~w[group_id resource_id]a)
-        |> cast_embed(:conditions, with: &Portal.Policies.Condition.changeset/3)
-        |> Portal.Policy.changeset()
-        |> put_change(:account_id, subject.account.id)
-        |> populate_group_idp_id(subject)
-        |> Portal.Policy.default_flow_log_uploads_for_internet_resource(attrs, subject)
-
-      Safe.scoped(changeset, subject)
-      |> Safe.insert()
-    end
-
     def list_providers(subject) do
       [
         Portal.Userpass.AuthProvider,
@@ -1824,23 +1801,6 @@ defmodule PortalWeb.Groups do
         |> Safe.scoped(subject)
         |> Safe.all()
       end)
-    end
-
-    defp populate_group_idp_id(changeset, subject) do
-      import Ecto.Changeset
-
-      case get_change(changeset, :group_id) do
-        nil ->
-          changeset
-
-        group_id ->
-          idp_id =
-            from(g in Portal.Group, where: g.id == ^group_id, select: g.idp_id)
-            |> Safe.scoped(subject)
-            |> Safe.one()
-
-          put_change(changeset, :group_idp_id, idp_id)
-      end
     end
 
     def list_resources_for_group(group, subject) do
