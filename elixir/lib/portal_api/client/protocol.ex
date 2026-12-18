@@ -563,36 +563,49 @@ defmodule PortalAPI.Client.Protocol do
     end
   end
 
-  # A pool grant also lapses when its receiver has left the pool, as when its user leaves the
-  # pool's group. Pools that hold each asker's own devices are left to the device's users.
+  # The freshly read authorization has a composite FK to its receiver. Listed
+  # and all-device pools need only the current criteria. Own-device pools are
+  # still left to the device's users. Only group pools need another read.
   defp departed_pool_receivers(attrs_list, current) do
-    attrs_list
-    |> Enum.flat_map(&shared_pool_grant(&1, Map.get(current, &1.id)))
-    |> Enum.group_by(fn {pool, _attrs} -> pool end, fn {_pool, attrs} -> attrs end)
-    |> Enum.flat_map(fn {{account_id, criteria}, pool_attrs} ->
-      members =
-        Database.pool_members(
-          account_id,
-          criteria,
-          Enum.map(pool_attrs, & &1.receiving_device_id)
-        )
+    {checks, departed} =
+      Enum.reduce(attrs_list, {[], MapSet.new()}, fn attrs, {checks, departed} = acc ->
+        case Map.get(current, attrs.id) do
+          %{resource_type: :device_pool, criteria: criteria} ->
+            case Portal.Resource.DeviceMembershipCriteria.kind(criteria) do
+              :actor_group ->
+                {:ok, group_id} = Portal.Resource.DeviceMembershipCriteria.group_id(criteria)
 
-      for attrs <- pool_attrs,
-          not MapSet.member?(members, attrs.receiving_device_id),
-          do: attrs.id
+                check = %{
+                  account_id: attrs.account_id,
+                  device_id: attrs.receiving_device_id,
+                  group_id: group_id,
+                  grant_id: attrs.id
+                }
+
+                {[check | checks], departed}
+
+              :listed ->
+                {:ok, ids} = Portal.Resource.DeviceMembershipCriteria.device_ids(criteria)
+
+                if attrs.receiving_device_id in ids,
+                  do: acc,
+                  else: {checks, MapSet.put(departed, attrs.id)}
+
+              kind when kind in [:all_devices, :own_devices] ->
+                acc
+            end
+
+          _ ->
+            acc
+        end
+      end)
+
+    valid = Database.group_pool_grants(checks)
+
+    Enum.reduce(checks, departed, fn %{grant_id: id}, acc ->
+      if MapSet.member?(valid, id), do: acc, else: MapSet.put(acc, id)
     end)
-    |> MapSet.new()
   end
-
-  defp shared_pool_grant(attrs, %{resource_type: :device_pool, criteria: criteria}) do
-    if Portal.Resource.DeviceMembershipCriteria.per_actor?(criteria) do
-      []
-    else
-      [{{attrs.account_id, criteria}, attrs}]
-    end
-  end
-
-  defp shared_pool_grant(_attrs, _inputs), do: []
 
   defp same_time?(%DateTime{} = left, %DateTime{} = right),
     do: DateTime.compare(left, right) == :eq
@@ -3285,13 +3298,35 @@ defmodule PortalAPI.Client.Protocol do
       |> Map.new()
     end
 
-    def pool_members(account_id, criteria, device_ids) do
-      from(d in Device,
-        as: :devices,
-        where: d.account_id == ^account_id and d.id in ^device_ids,
-        select: d.id
+    @grant_types %{
+      account_id: Ecto.UUID,
+      device_id: Ecto.UUID,
+      group_id: Ecto.UUID,
+      grant_id: Ecto.UUID
+    }
+
+    def group_pool_grants([]), do: MapSet.new()
+
+    # Match exact tuples, not the cross product of the devices and groups.
+    # One device may have several actors. Managed Everyone has no membership rows.
+    def group_pool_grants(checks) do
+      from(da in Portal.DeviceActor,
+        join: v in values(checks, @grant_types),
+        on: da.account_id == v.account_id and da.device_id == v.device_id,
+        join: a in Portal.Actor,
+        on: a.account_id == da.account_id and a.id == da.actor_id,
+        join: g in Portal.Group,
+        on: g.account_id == v.account_id and g.id == v.group_id,
+        left_join: m in Portal.Membership,
+        on:
+          m.account_id == da.account_id and m.actor_id == da.actor_id and m.group_id == v.group_id,
+        where:
+          not is_nil(m.id) or
+            (g.type == :managed and g.name == "Everyone" and
+               a.type in [:account_user, :account_admin_user]),
+        distinct: true,
+        select: v.grant_id
       )
-      |> DeviceMembershipCriteria.where_members(criteria, :all)
       |> Portal.Safe.unscoped()
       |> Portal.Safe.all()
       |> MapSet.new()
