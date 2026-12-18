@@ -34,6 +34,31 @@ defmodule PortalWeb.SitesTest do
   end
 
   describe "index (default action)" do
+    test "ignores clients with no sites but refreshes when a client leaves a site", %{
+      account: account,
+      actor: actor,
+      conn: conn
+    } do
+      site = site_fixture(account: account)
+      {:ok, lv, _} = live(authorize_conn(conn, actor), ~p"/#{account}/sites")
+      render_async(lv)
+      added = site_fixture(account: account)
+      id = Ecto.UUID.generate()
+
+      send_diff = fn leaves ->
+        send(lv.pid, %Phoenix.Socket.Broadcast{
+          topic: "presences:account_devices:" <> account.id,
+          event: "presence_diff",
+          payload: %{joins: %{id => %{metas: [%{type: :client, site_ids: []}]}}, leaves: leaves}
+        })
+
+        render(lv)
+      end
+
+      refute send_diff.(%{}) =~ added.name
+      assert send_diff.(%{id => %{metas: [%{type: :client, site_ids: [site.id]}]}}) =~ added.name
+    end
+
     test "renders site list page", %{conn: conn, account: account, actor: actor} do
       site = site_fixture(account: account)
 
