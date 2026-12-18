@@ -27,6 +27,32 @@ defmodule PortalWeb.Logs.ChangeLogsTest do
     Date.utc_today() |> Date.add(-days) |> DateTime.new!(~T[12:00:00.000000])
   end
 
+  test "the count with system entries hidden can use the partial index", %{
+    account: account,
+    actor: actor,
+    actor_subject: actor_subject
+  } do
+    subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+    change_log_fixture(account: account, subject: actor_subject)
+    change_log_fixture(account: account, subject: nil)
+    now = DateTime.utc_now()
+    range = %Portal.Repo.Filter.Range{from: DateTime.add(now, -1, :day), to: now}
+
+    statements =
+      Portal.RepoQueryHelpers.capture_statements(fn ->
+        assert {:ok, [_], %{count: 1}} =
+                 PortalWeb.Logs.ChangeLogs.Database.list_change_logs(subject,
+                   filter: [timestamp: range, show_system: false],
+                   page: [limit: 10]
+                 )
+      end)
+
+    {sql, params} =
+      Enum.find(statements, fn {sql, _} -> sql =~ ~s(FROM "change_logs") and sql =~ "count(" end)
+
+    assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "change_logs_subject_idx"
+  end
+
   describe "unauthorized" do
     test "redirects to sign-in when not authenticated", %{conn: conn, account: account} do
       path = ~p"/#{account}/logs/change_logs"
