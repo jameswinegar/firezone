@@ -1895,7 +1895,7 @@ defmodule PortalWeb.ActorsTest do
 
       {:ok, lv, _html} = conn |> authorize_conn(actor) |> live(~p"/#{account}/actors")
 
-      assert has_element?(lv, "#actor-#{user.id} img[src='#{src}']")
+      assert has_element?(lv, "#actor-#{user.id} img[loading='lazy'][src='#{src}']")
       refute has_element?(lv, "#actor-#{user.id} [title='Admin']")
     end
 
