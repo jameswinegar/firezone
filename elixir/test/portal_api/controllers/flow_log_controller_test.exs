@@ -847,6 +847,21 @@ defmodule PortalAPI.FlowLogControllerTest do
   end
 
   describe "create/2 incremental reporting" do
+    test "an open-only replay skips the conflict update", %{account: account} do
+      claims = flow_log_token_claims()
+      open = build_record(%{"flow_end" => nil, "tx_bytes" => 100})
+
+      send_open = fn ->
+        build_conn() |> authorize(account, claims) |> post_logs([open]) |> json_response(200)
+      end
+
+      assert %{"data" => %{"status" => "ok"}} = send_open.()
+      [original] = Repo.all(FlowLog)
+      queries = Portal.RepoQueryHelpers.capture_queries(send_open)
+      assert Enum.any?(queries, &(&1 =~ ~s(INSERT INTO "flow_logs") and &1 =~ "DO NOTHING"))
+      assert [^original] = Repo.all(FlowLog)
+    end
+
     test "an open record (no flow_end) is accepted and later completed", %{
       conn: _conn,
       account: account

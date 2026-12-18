@@ -436,9 +436,16 @@ defmodule PortalAPI.FlowLogController do
     def upsert_flow_logs([]), do: :ok
 
     def upsert_flow_logs(entries) do
+      entries = dedup_by_identity(entries)
+
+      # Even a rejected DO UPDATE locks the conflicting row. An open can
+      # never complete a flow. Keep mixed batches in one ordered statement.
+      conflict =
+        if Enum.all?(entries, &is_nil(&1.flow_end)), do: :nothing, else: on_conflict_query()
+
       Safe.unscoped()
-      |> Safe.insert_all(FlowLog, dedup_by_identity(entries),
-        on_conflict: on_conflict_query(),
+      |> Safe.insert_all(FlowLog, entries,
+        on_conflict: conflict,
         conflict_target: @identity_columns
       )
     end
