@@ -26,6 +26,46 @@ defmodule PortalWeb.Logs.FlowLogsTest do
     |> DateTime.add(-hours * 3600 + offset_seconds, :second)
   end
 
+  describe "report lookup" do
+    alias PortalWeb.Logs.FlowLogs.Database
+
+    test "uses a known start time and matches the other side by authorization", %{
+      account: account,
+      actor: actor
+    } do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+      log = flow_log_fixture(account: account)
+
+      statements =
+        Portal.RepoQueryHelpers.capture_statements(fn ->
+          assert {:ok, %{log: found}} = Database.fetch_report(log.log_id, subject, log.flow_start)
+          assert found.log_id == log.log_id
+        end)
+
+      [{lookup, params}, {match, match_params}] =
+        Enum.filter(statements, fn {sql, _} -> sql =~ ~s(FROM "flow_logs") end)
+
+      assert lookup =~ ~s("flow_start" =)
+      assert log.flow_start in params
+
+      assert Portal.RepoQueryHelpers.indexed_plan(match, match_params) =~
+               "flow_logs_authorization_idx"
+    end
+
+    test "stale start times fall back without crossing accounts", %{
+      account: account,
+      actor: actor
+    } do
+      subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
+      log = flow_log_fixture(account: account)
+      stale = DateTime.add(log.flow_start, -1, :day)
+      assert {:ok, %{log: found}} = Database.fetch_report(log.log_id, subject, stale)
+      assert found.log_id == log.log_id
+      other = flow_log_fixture()
+      assert {:error, :not_found} = Database.fetch_report(other.log_id, subject, other.flow_start)
+    end
+  end
+
   describe "index" do
     test "renders the empty flow logs table", %{conn: conn, account: account, actor: actor} do
       {:ok, _lv, html} =
