@@ -1939,15 +1939,40 @@ defmodule PortalWeb.Resources do
 
       case Ecto.UUID.cast(group_id) do
         {:ok, id} ->
-          Map.put(
-            counts,
-            :actor_group,
-            count_criteria_devices(Resource.DeviceMembershipCriteria.actor_group(id), subject)
-          )
+          Map.put(counts, :actor_group, count_group_devices(id, subject))
 
         :error ->
           counts
       end
+    end
+
+    defp count_group_devices(group_id, subject) do
+      alias Resource.DeviceMembershipCriteria
+      account_id = subject.account.id
+      everyone = DeviceMembershipCriteria.everyone_group(account_id, group_id)
+
+      implicit =
+        DeviceMembershipCriteria.everyone_device_ids(account_id)
+        |> where(exists(everyone))
+        |> group_targets(account_id)
+
+      # Join eligible devices within each arm. UNION deduplicates shared
+      # devices and the uncorrelated Everyone check skips the broad arm.
+      DeviceMembershipCriteria.group_device_ids(account_id, group_id)
+      |> group_targets(account_id)
+      |> union(^implicit)
+      |> Safe.scoped(subject)
+      |> Safe.aggregate(:count)
+    end
+
+    defp group_targets(ids, account_id) do
+      from(d in Portal.Device,
+        as: :devices,
+        join: link in subquery(ids),
+        on: d.account_id == ^account_id and link.device_id == d.id,
+        where: ^Resource.DeviceMembershipCriteria.targets(),
+        select: d.id
+      )
     end
 
     defp count_criteria_devices(criteria, subject) do

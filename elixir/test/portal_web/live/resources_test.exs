@@ -36,6 +36,34 @@ defmodule PortalWeb.ResourcesTest do
     %{account: account, actor: actor}
   end
 
+  test "pool counts deduplicate shared clients and scope implicit Everyone membership", %{
+    account: account,
+    actor: actor
+  } do
+    subject = subject_fixture(account: account, actor: actor)
+    group = group_fixture(account: account)
+    everyone = group_fixture(account: account, name: "Everyone", type: :managed)
+    other = actor_fixture(account: account)
+    device = client_fixture(account: account, actor: actor)
+    client_fixture(account: account, actor: service_account_fixture(account: account))
+    client_fixture()
+
+    for member <- [actor, other],
+        do: membership_fixture(account: account, group: group, actor: member)
+
+    Repo.insert!(%Portal.DeviceActor{
+      account_id: account.id,
+      device_id: device.id,
+      actor_id: other.id,
+      first_seen_at: device.inserted_at,
+      last_seen_at: device.inserted_at
+    })
+
+    for {id, expected} <- [{group.id, 1}, {everyone.id, 1}, {group_fixture().id, 0}] do
+      assert %{actor_group: ^expected} = PortalWeb.Resources.Database.pool_counts(subject, id)
+    end
+  end
+
   describe "unauthorized" do
     test "redirects to sign-in when not authenticated", %{conn: conn, account: account} do
       path = ~p"/#{account}/resources"

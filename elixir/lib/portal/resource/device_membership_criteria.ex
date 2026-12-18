@@ -286,6 +286,49 @@ defmodule Portal.Resource.DeviceMembershipCriteria do
     dynamic([devices: d], d.id in subquery(union_all(member_devices, ^everyone_devices)))
   end
 
+  # Counts and revocations start with one group's actors. Keep the lookup
+  # parameterized by actor so a small group doesn't scan every device link.
+  # Browsing and grant resolution use the independent members/3 plans above.
+  @doc false
+  def group_device_ids(account_id, group_id) do
+    links =
+      from(da in Portal.DeviceActor,
+        where:
+          da.account_id == parent_as(:member).account_id and
+            da.actor_id == parent_as(:member).actor_id,
+        select: %{account_id: da.account_id, device_id: da.device_id},
+        offset: 0
+      )
+
+    from(m in Portal.Membership,
+      as: :member,
+      where: m.account_id == ^account_id and m.group_id == ^group_id,
+      inner_lateral_join: link in subquery(links),
+      on: link.account_id == m.account_id,
+      select: %{device_id: link.device_id}
+    )
+  end
+
+  @doc false
+  def everyone_group(account_id, group_id) do
+    from(g in Portal.Group,
+      where:
+        g.account_id == ^account_id and g.id == ^group_id and g.type == :managed and
+          g.name == "Everyone",
+      select: 1
+    )
+  end
+
+  @doc false
+  def everyone_device_ids(account_id) do
+    from(da in Portal.DeviceActor,
+      join: a in Portal.Actor,
+      on: a.account_id == da.account_id and a.id == da.actor_id,
+      where: da.account_id == ^account_id and a.type in [:account_user, :account_admin_user],
+      select: %{device_id: da.device_id}
+    )
+  end
+
   @impl Ecto.Type
   def type, do: :map
 
