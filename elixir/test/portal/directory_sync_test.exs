@@ -150,30 +150,115 @@ defmodule Portal.DirectorySyncTest do
       (LIKE public.membership_sync_states INCLUDING ALL) ON COMMIT DROP
     """)
 
-    Repo.query!("""
-    INSERT INTO membership_sync_states (account_id, membership_id, synced_at)
-    SELECT md5('tenant')::uuid, md5(i::text)::uuid, '2026-01-01'
-    FROM generate_series(1, 100) i
-    """)
+    account = Ecto.UUID.bingenerate()
+
+    Repo.query!(
+      """
+      INSERT INTO membership_sync_states (account_id, membership_id, synced_at)
+      SELECT $1, md5(i::text)::uuid, '2026-01-01'
+      FROM generate_series(1, 100) i
+      """,
+      [account]
+    )
 
     Repo.query!("ANALYZE membership_sync_states")
 
     sync = fn size, stamp ->
       sql = """
       WITH all_membership_ids AS (
-        SELECT md5('tenant')::uuid AS account_id, md5(i::text)::uuid AS id
+        SELECT $3::uuid AS account_id, md5(i::text)::uuid AS id
         FROM generate_series(1, $2::integer) i
       ),
-      #{DirectorySync.sync_state_ctes(:membership, 1)}
+      #{DirectorySync.sync_state_ctes(:membership, size, 3, 1)}
       SELECT (SELECT count(*) FROM advanced), (SELECT count(*) FROM inserted)
       """
 
-      Repo.query!(sql, [stamp, size]).rows
+      Repo.query!(sql, [stamp, size, account]).rows
     end
 
     assert sync.(1, ~U[2026-01-03 00:00:00Z]) == [[0, 1]]
     assert sync.(101, ~U[2026-01-02 00:00:00Z]) == [[99, 1]]
     assert sync.(101, ~U[2026-01-02 00:00:00Z]) == [[0, 0]]
+  end
+
+  test "large sparse batches only advance matching tenant keys and upsert the rest" do
+    Repo.query!("""
+    CREATE TEMP TABLE membership_sync_states
+      (LIKE public.membership_sync_states INCLUDING ALL) ON COMMIT DROP
+    """)
+
+    account = Ecto.UUID.bingenerate()
+    other = Ecto.UUID.bingenerate()
+
+    Repo.query!(
+      """
+      INSERT INTO membership_sync_states (account_id, membership_id, synced_at)
+      SELECT $1, md5(i::text)::uuid, '2026-01-01'
+      FROM generate_series(1, 10000) i
+      """,
+      [account]
+    )
+
+    Repo.query!(
+      """
+      INSERT INTO membership_sync_states (account_id, membership_id, synced_at)
+      VALUES ($1, md5('1')::uuid, '2026-01-01')
+      """,
+      [other]
+    )
+
+    Repo.query!("ANALYZE membership_sync_states")
+
+    # A provider batch can resolve to fewer keys than it received.
+    sync = fn size, stamp ->
+      sql = """
+      WITH all_membership_ids AS MATERIALIZED (
+        SELECT $1::uuid AS account_id, md5(i::text)::uuid AS id
+        FROM generate_series(1, $2::integer) i ORDER BY i
+      ),
+      #{DirectorySync.sync_state_ctes(:membership, 2000, 1, 3)}
+      SELECT (SELECT count(*) FROM dense_updates), (SELECT count(*) FROM sparse_updates),
+             (SELECT count(*) FROM inserted)
+      """
+
+      Repo.query!(sql, [account, size, stamp]).rows
+    end
+
+    refute DirectorySync.sync_state_ctes(:membership, 999, 1, 3) =~ "sparse_updates"
+    assert sync.(999, ~U[2026-01-02 00:00:00Z]) == [[0, 0, 999]]
+
+    # Keep one newer marker and leave one missing inside an otherwise
+    # advancing sample. Only the missing key belongs to the upsert.
+    Repo.query!(
+      "UPDATE membership_sync_states SET synced_at = '2026-01-05' WHERE account_id = $1 AND membership_id = md5('1')::uuid",
+      [account]
+    )
+
+    Repo.query!(
+      "DELETE FROM membership_sync_states WHERE account_id = $1 AND membership_id = md5('2')::uuid",
+      [account]
+    )
+
+    assert sync.(1000, ~U[2026-01-03 00:00:00Z]) == [[0, 998, 1]]
+    assert sync.(1000, ~U[2026-01-02 00:00:00Z]) == [[0, 0, 0]]
+
+    # Five advancing markers in the sample leave the batch on the guarded upsert.
+    Repo.query!(
+      """
+      UPDATE membership_sync_states SET synced_at = '2026-01-04'
+      WHERE account_id = $1 AND membership_id IN (md5('2')::uuid, md5('3')::uuid)
+      """,
+      [account]
+    )
+
+    assert sync.(1000, ~U[2026-01-04 00:00:00Z]) == [[0, 0, 997]]
+    assert sync.(2000, ~U[2026-01-06 00:00:00Z]) == [[2000, 0, 0]]
+
+    assert [[true]] =
+             Repo.query!(
+               "SELECT synced_at = '2026-01-01' FROM membership_sync_states WHERE account_id = $1",
+               [other]
+             ).rows
   end
 
   test "counts only new and advanced identity markers in a mixed batch", %{

@@ -209,24 +209,42 @@ defmodule Portal.DirectorySync do
   defp workers(provider), do: Map.fetch!(@workers, provider)
 
   @doc false
-  defdelegate sync_state_ctes(kind, stamp), to: Database
+  defdelegate sync_state_ctes(kind, count, account_id, stamp), to: Database
 
   defmodule Database do
     @moduledoc false
     import Ecto.Query
     alias Portal.Safe
 
-    # Each input CTE has distinct (account_id, id) pairs. Update existing
-    # markers directly, avoiding the extra tuple lock on every upsert. Keep
-    # ON CONFLICT for keys that were not advanced, including concurrent inserts.
-    # On sparse batches the UPDATE can scan the whole marker table before
-    # the upsert. Only try it for a substantial fraction of the table and
-    # when a bounded sample finds an advance. Estimates and sample order
-    # affect cost only. Every unadvanced key still takes the guarded upsert.
-    def sync_state_ctes(kind, stamp)
-        when kind in [:group, :membership, :external_identity] and is_integer(stamp) do
+    # Below this size the extra planning and index probes cost more than
+    # they save. Skip generating the sparse update for small provider batches.
+    @indexed_batch_size 1_000
+
+    # Each input CTE has distinct (account_id, id) pairs. Count only true
+    # advances and inserts. The guarded upsert covers every remaining key,
+    # including rows inserted concurrently or missed by the sample.
+    def sync_state_ctes(kind, count, account_id, stamp)
+        when kind in [:group, :membership, :external_identity] and is_integer(count) and
+               is_integer(account_id) and is_integer(stamp) do
       ids = if kind == :external_identity, do: "all_identity_ids", else: "all_#{kind}_ids"
 
+      """
+      #{advance_ctes(kind, ids, count, account_id, stamp)},
+      inserted AS (
+        INSERT INTO #{kind}_sync_states (account_id, #{kind}_id, synced_at)
+        SELECT i.account_id, i.id, $#{stamp}
+        FROM #{ids} i
+        WHERE NOT EXISTS (
+          SELECT 1 FROM advanced a WHERE a.account_id = i.account_id AND a.id = i.id
+        )
+        ON CONFLICT (account_id, #{kind}_id) DO UPDATE SET synced_at = EXCLUDED.synced_at
+        WHERE #{kind}_sync_states.synced_at < EXCLUDED.synced_at
+        RETURNING 1
+      )
+      """
+    end
+
+    defp advance_ctes(kind, ids, count, _account_id, stamp) when count < @indexed_batch_size do
       """
       advance_batch AS (
         SELECT
@@ -240,25 +258,58 @@ defmodule Portal.DirectorySync do
           ) AS enabled
       ),
       advanced AS (
+        #{dense_update(kind, ids, stamp)}
+      )
+      """
+    end
+
+    # A large input may resolve to fewer distinct keys. Keep the same dense
+    # rule, and only probe the primary key for a large, sparse batch when
+    # at least six of eight sampled markers can advance. The two updates
+    # are mutually exclusive, even if the table estimate is stale.
+    defp advance_ctes(kind, ids, _count, account_id, stamp) do
+      """
+      marker_batch AS MATERIALIZED (
+        SELECT
+          (SELECT reltuples FROM pg_class WHERE oid = '#{kind}_sync_states'::regclass) AS estimated_rows,
+          (SELECT count(*) FROM #{ids}) AS batch_size,
+          (SELECT count(*) FROM (SELECT account_id, id FROM #{ids} LIMIT 8) sample
+           JOIN #{kind}_sync_states m
+             ON m.account_id = sample.account_id AND m.#{kind}_id = sample.id
+           WHERE m.synced_at < $#{stamp}) AS hits
+      ),
+      advance_batch AS (
+        SELECT estimated_rows BETWEEN 0 AND 8 * batch_size AND hits > 0 AS enabled
+        FROM marker_batch
+      ),
+      dense_updates AS (
+        #{dense_update(kind, ids, stamp)}
+      ),
+      sparse_updates AS (
         UPDATE #{kind}_sync_states s
         SET synced_at = $#{stamp}
-        FROM #{ids} i
-        WHERE (SELECT enabled FROM advance_batch)
-          AND s.account_id = i.account_id AND s.#{kind}_id = i.id
+        WHERE (SELECT batch_size >= #{@indexed_batch_size} AND estimated_rows > 8 * batch_size AND hits >= 6
+               FROM marker_batch)
+          AND s.account_id = $#{account_id}
+          AND s.#{kind}_id = ANY(ARRAY(SELECT id FROM #{ids} WHERE account_id = $#{account_id}))
           AND s.synced_at < $#{stamp}
         RETURNING s.account_id, s.#{kind}_id AS id
       ),
-      inserted AS (
-        INSERT INTO #{kind}_sync_states (account_id, #{kind}_id, synced_at)
-        SELECT i.account_id, i.id, $#{stamp}
-        FROM #{ids} i
-        WHERE NOT EXISTS (
-          SELECT 1 FROM advanced a WHERE a.account_id = i.account_id AND a.id = i.id
-        )
-        ON CONFLICT (account_id, #{kind}_id) DO UPDATE SET synced_at = EXCLUDED.synced_at
-        WHERE #{kind}_sync_states.synced_at < EXCLUDED.synced_at
-        RETURNING 1
+      advanced AS NOT MATERIALIZED (
+        SELECT * FROM dense_updates UNION ALL SELECT * FROM sparse_updates
       )
+      """
+    end
+
+    defp dense_update(kind, ids, stamp) do
+      """
+      UPDATE #{kind}_sync_states s
+      SET synced_at = $#{stamp}
+      FROM #{ids} i
+      WHERE (SELECT enabled FROM advance_batch)
+        AND s.account_id = i.account_id AND s.#{kind}_id = i.id
+        AND s.synced_at < $#{stamp}
+      RETURNING s.account_id, s.#{kind}_id AS id
       """
     end
 
@@ -706,7 +757,7 @@ defmodule Portal.DirectorySync do
         WHERE pei.idp_id NOT IN (SELECT idp_id FROM upserted_identities)
           AND pei.idp_id IN (SELECT idp_id FROM all_actor_mappings)
       ),
-      #{sync_state_ctes(:external_identity, synced_at)}
+      #{sync_state_ctes(:external_identity, count, account_id, synced_at)}
       -- The kept admins come back so the caller can say why they survived
       -- their user's suspension, without a second query.
       SELECT

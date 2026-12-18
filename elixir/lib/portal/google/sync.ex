@@ -1184,7 +1184,7 @@ defmodule Portal.Google.Sync do
         FROM pre_existing_groups peg
         WHERE peg.idp_id NOT IN (SELECT idp_id FROM upserted_groups)
       ),
-      #{Portal.DirectorySync.sync_state_ctes(:group, last_synced_at)}
+      #{Portal.DirectorySync.sync_state_ctes(:group, count, account_id, last_synced_at)}
       SELECT 1 FROM advanced UNION ALL SELECT 1 FROM inserted
       """
     end
@@ -1291,7 +1291,7 @@ defmodule Portal.Google.Sync do
         UNION
         SELECT id, account_id FROM existing_memberships
       ),
-      #{Portal.DirectorySync.sync_state_ctes(:membership, last_synced_at)}
+      #{Portal.DirectorySync.sync_state_ctes(:membership, count, account_id, last_synced_at)}
       SELECT 1 FROM advanced UNION ALL SELECT 1 FROM inserted
       """
     end
