@@ -39,6 +39,22 @@ defmodule Portal.SessionLogFixtures do
     session_log
   end
 
+  @doc "Insert sessions for distinct actors in the same account and partition as the given log."
+  def bulk_session_logs_fixture(%SessionLog{} = log, count) do
+    rows =
+      for _ <- 1..count do
+        %{
+          account_id: log.account_id,
+          log_id: LogId.build_session_log(),
+          context: :client,
+          timestamp: log.timestamp,
+          subject: %{"actor_id" => Ecto.UUID.generate()}
+        }
+      end
+
+    Repo.insert_all(SessionLog, rows)
+  end
+
   defp default_subject do
     %{
       "actor_id" => Ecto.UUID.generate(),

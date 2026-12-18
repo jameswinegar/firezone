@@ -4,6 +4,8 @@ defmodule Portal.RepoQueryHelpers do
   share a transaction.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   @boundaries ["begin", "commit", "rollback"]
 
   def capture_queries(fun) do
@@ -45,6 +47,52 @@ defmodule Portal.RepoQueryHelpers do
     Portal.Repo.query!("SET LOCAL enable_seqscan = off")
     %{rows: rows} = Portal.Repo.query!("EXPLAIN " <> sql, params)
     Enum.map_join(rows, "\n", &hd/1)
+  end
+
+  @doc "The partition that actually holds this log, quoted by PostgreSQL."
+  def log_partition(log) do
+    schema = log.__struct__
+    time_field = if schema == Portal.FlowLog, do: :flow_start, else: :timestamp
+    time = Map.fetch!(log, time_field)
+
+    Portal.Repo.one!(
+      from(l in schema,
+        where: l.account_id == ^log.account_id and l.log_id == ^log.log_id,
+        where: field(l, ^time_field) == ^time,
+        select: fragment("tableoid::regclass::text")
+      )
+    )
+  end
+
+  @doc """
+  Parent indexes used on the fixture's partition. PostgreSQL chooses the
+  child names when attaching a new day. A neighboring day can use a different
+  index for the same query.
+  """
+  def planned_log_indexes(sql, params, partition) do
+    Portal.Repo.query!("SET LOCAL enable_seqscan = off")
+    %{rows: [[[%{"Plan" => plan}]]]} = Portal.Repo.query!("EXPLAIN (FORMAT JSON) " <> sql, params)
+
+    %{rows: rows} =
+      Portal.Repo.query!(
+        """
+        SELECT parent.relname
+        FROM pg_index i
+        JOIN pg_class child ON child.oid = i.indexrelid
+        JOIN pg_inherits link ON link.inhrelid = child.oid
+        JOIN pg_class parent ON parent.oid = link.inhparent
+        WHERE i.indrelid = $1::text::regclass
+          AND i.indisvalid AND i.indisready
+          AND child.relname = ANY($2::text[])
+        """,
+        [partition, index_names(plan)]
+      )
+
+    Enum.map(rows, &hd/1)
+  end
+
+  defp index_names(node) do
+    List.wrap(node["Index Name"]) ++ Enum.flat_map(Map.get(node, "Plans", []), &index_names/1)
   end
 
   @doc """

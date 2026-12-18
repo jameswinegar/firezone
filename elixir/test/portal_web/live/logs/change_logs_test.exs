@@ -33,7 +33,7 @@ defmodule PortalWeb.Logs.ChangeLogsTest do
     actor_subject: actor_subject
   } do
     subject = Portal.SubjectFixtures.subject_fixture(account: account, actor: actor)
-    change_log_fixture(account: account, subject: actor_subject)
+    log = change_log_fixture(account: account, subject: actor_subject)
     change_log_fixture(account: account, subject: nil)
     now = DateTime.utc_now()
     range = %Portal.Repo.Filter.Range{from: DateTime.add(now, -1, :day), to: now}
@@ -50,7 +50,10 @@ defmodule PortalWeb.Logs.ChangeLogsTest do
     {sql, params} =
       Enum.find(statements, fn {sql, _} -> sql =~ ~s(FROM "change_logs") and sql =~ "count(" end)
 
-    assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "change_logs_subject_idx"
+    partition = Portal.RepoQueryHelpers.log_partition(log)
+
+    indexes = Portal.RepoQueryHelpers.planned_log_indexes(sql, params, partition)
+    assert "change_logs_subject_idx" in indexes
   end
 
   describe "unauthorized" do

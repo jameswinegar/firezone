@@ -48,8 +48,10 @@ defmodule PortalWeb.Logs.FlowLogsTest do
       assert lookup =~ ~s("flow_start" =)
       assert log.flow_start in params
 
-      assert Portal.RepoQueryHelpers.indexed_plan(match, match_params) =~
-               "flow_logs_authorization_idx"
+      partition = Portal.RepoQueryHelpers.log_partition(log)
+
+      indexes = Portal.RepoQueryHelpers.planned_log_indexes(match, match_params, partition)
+      assert "flow_logs_authorization_idx" in indexes
     end
 
     test "stale start times fall back without crossing accounts", %{

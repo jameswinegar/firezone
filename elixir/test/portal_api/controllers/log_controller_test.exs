@@ -196,7 +196,13 @@ defmodule PortalAPI.LogControllerTest do
   test "the session actor count can use its daily index", %{account: account, actor: actor} do
     subject = subject_fixture(account: account, actor: actor)
     actor_id = Ecto.UUID.generate()
-    session_log_fixture(account: account, actor_id: actor_id)
+    log = session_log_fixture(account: account, actor_id: actor_id)
+    partition = Portal.RepoQueryHelpers.log_partition(log)
+
+    # Give the JSON expression a selective value on the same day and account.
+    # Without expression statistics a tiny fixture can favor an account scan.
+    bulk_session_logs_fixture(log, 2_048)
+    Portal.Repo.query!("ANALYZE #{partition}")
     now = DateTime.utc_now()
 
     statements =
@@ -211,7 +217,8 @@ defmodule PortalAPI.LogControllerTest do
     {sql, params} =
       Enum.find(statements, fn {sql, _} -> sql =~ ~s(FROM "session_logs") and sql =~ "count(" end)
 
-    assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "session_logs_actor_idx"
+    indexes = Portal.RepoQueryHelpers.planned_log_indexes(sql, params, partition)
+    assert "session_logs_actor_idx" in indexes
   end
 
   describe "index/2 type=session" do
@@ -321,7 +328,7 @@ defmodule PortalAPI.LogControllerTest do
   test "the flow actor count can use its daily index", %{account: account, actor: actor} do
     subject = subject_fixture(account: account, actor: actor)
     actor_id = Ecto.UUID.generate()
-    flow_log_fixture(account: account, initiator_actor_id: actor_id)
+    log = flow_log_fixture(account: account, initiator_actor_id: actor_id)
     now = DateTime.utc_now()
 
     statements =
@@ -336,7 +343,10 @@ defmodule PortalAPI.LogControllerTest do
     {sql, params} =
       Enum.find(statements, fn {sql, _} -> sql =~ ~s(FROM "flow_logs") and sql =~ "count(" end)
 
-    assert Portal.RepoQueryHelpers.indexed_plan(sql, params) =~ "flow_logs_actor_idx"
+    partition = Portal.RepoQueryHelpers.log_partition(log)
+
+    indexes = Portal.RepoQueryHelpers.planned_log_indexes(sql, params, partition)
+    assert "flow_logs_actor_idx" in indexes
   end
 
   describe "index/2 type=flow" do
