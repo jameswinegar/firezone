@@ -23,8 +23,6 @@ defmodule PortalWeb.Groups do
   alias PortalWeb.Policies.Components, as: PolicyComponents
 
   def mount(_params, _session, socket) do
-    subject = socket.assigns.subject
-
     if connected?(socket) do
       :ok = PubSub.Changes.subscribe(socket.assigns.account.id, :groups)
     end
@@ -32,9 +30,7 @@ defmodule PortalWeb.Groups do
     socket =
       socket
       |> assign(page_title: "Groups", selected_group: nil)
-      |> assign_async(:groups_count, fn ->
-        {:ok, %{groups_count: Database.count_groups(subject)}}
-      end)
+      |> assign(:groups_count, AsyncResult.loading())
       |> assign(base_group_assigns(socket))
       |> assign(groups: [], groups_metadata: %Portal.Repo.OffsetPaginator.Metadata{})
       |> LiveTable.assign_live_table("groups",
@@ -43,6 +39,7 @@ defmodule PortalWeb.Groups do
           {:groups, :name},
           {:member_counts, :count}
         ],
+        initial_total: {:groups_count, :groups_metadata, &Database.count_groups/1},
         loader: &load_groups/2
       )
       |> Reauthentication.require_recent_sign_in(events: &grants_access?/3)

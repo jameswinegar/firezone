@@ -63,6 +63,24 @@ defmodule PortalWeb.GroupsTest do
       refute has_element?(lv, "#groups-skeleton")
     end
 
+    test "filtered first load keeps the overall group count", %{
+      conn: conn,
+      account: account,
+      actor: actor
+    } do
+      group_fixture(account: account, name: "Engineering")
+      group_fixture(account: account, name: "Operations")
+      managed_group_fixture(account: account, name: "Everyone", idp_id: nil)
+
+      {:ok, lv, _} =
+        conn
+        |> authorize_conn(actor)
+        |> live(~p"/#{account}/groups?groups_filter[name]=Engineering")
+
+      assert has_element?(lv, "span.rounded-l", "2")
+      assert [_] = lv |> render() |> Floki.parse_document!() |> Floki.find("#groups-rows tr")
+    end
+
     test "renders groups page", %{conn: conn, account: account, actor: actor} do
       {:ok, _lv, html} =
         conn
@@ -105,7 +123,8 @@ defmodule PortalWeb.GroupsTest do
       ids = MapSet.new([large.id, small.id, empty.id])
 
       rows = fn order_by ->
-        {:ok, groups, metadata} = PortalWeb.Groups.Database.list_groups(subject, order_by: order_by)
+        {:ok, groups, metadata} =
+          PortalWeb.Groups.Database.list_groups(subject, order_by: order_by)
 
         {Enum.flat_map(groups, fn row ->
            if row.group.id in ids,
@@ -116,7 +135,10 @@ defmodule PortalWeb.GroupsTest do
 
       {desc, count} = rows.([{:member_counts, :desc, :count}])
       assert desc == [{large.id, 3, 1}, {small.id, 1, 0}, {empty.id, 0, 0}]
-      assert count == Repo.all(Group) |> Enum.count(&(&1.account_id == account.id and &1.name != "Everyone"))
+
+      assert count ==
+               Repo.all(Group)
+               |> Enum.count(&(&1.account_id == account.id and &1.name != "Everyone"))
 
       {asc, _count} = rows.([{:member_counts, :asc, :count}])
       assert asc == [{empty.id, 0, 0}, {small.id, 1, 0}, {large.id, 3, 1}]
